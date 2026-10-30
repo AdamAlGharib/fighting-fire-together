@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fighting-fire-together"
+version = "0.1.0"
+description = "A role-based multi-agent wildfire environment and experiment scaffold for COMP 4900I."
+requires-python = ">=3.10"
+dependencies = [
+  "gymnasium>=0.29,<2",
+  "numpy>=1.24",
+  "gym-multigrid @ git+https://github.com/LIRA-illinois/gym-multigrid.git@b0a67ee457fd8cfe578d38d19f5386dde34618a7",
+]
+
+[project.optional-dependencies]
+train = ["torch>=2.1"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
