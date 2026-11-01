@@ -20,16 +20,39 @@ The base package is pinned to an upstream commit so results do not silently chan
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev]'
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# macOS/Linux:
+# source .venv/bin/activate
+python -m pip install -e '.[dev,train]'
 python -m fighting_fire_together
 ```
 
-Install `.[train]` for the planned PyTorch learners. The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
+The `train` extra is needed because the upstream environment imports PyTorch during startup. The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
 
-## Planned comparisons
+## Baselines
 
-Use the same environment settings, rollout budget, and seed list for IPPO (no communication), MAPPO (centralized training critic and decentralized execution), MAPPO with hand-coded messages, and MAPPO with learned messages. Compare forest saved, buildings saved, containment steps, and training cost at slow/moderate/fast spread rates. Shuffle scout messages at evaluation to measure whether the team relies on communication. QMIX without messages is an optional additional check. If learned communication stalls, use the documented fallback: hand-coded messages on a smaller map with slower fire.
+The proposal's baseline is IPPO on the upstream environment and on the modified environment with communication disabled. Random and greedy policies provide reference points. Evaluation saves per-episode reward, forest saved, buildings saved where applicable, containment steps, and the seed/configuration used.
+
+Run the reference policies with matching seeds:
+
+```bash
+python -m fighting_fire_together.evaluation --environment upstream --policy random --seeds 0 1 2 3 4 --output outputs/upstream-random.json
+python -m fighting_fire_together.evaluation --environment upstream --policy greedy --seeds 0 1 2 3 4 --output outputs/upstream-greedy.json
+python -m fighting_fire_together.evaluation --environment modified --policy random --seeds 0 1 2 3 4 --output outputs/modified-random.json
+python -m fighting_fire_together.evaluation --environment modified --policy greedy --seeds 0 1 2 3 4 --output outputs/modified-greedy.json
+```
+
+Train IPPO (one independent actor-critic per agent), then evaluate its checkpoint on held-out seeds:
+
+```bash
+python -m fighting_fire_together.training --environment upstream --timesteps 100000 --seed 0 --output outputs/ippo-upstream.json
+python -m fighting_fire_together.evaluation --environment upstream --policy ippo --checkpoint outputs/ippo-upstream.pt --seeds 100 101 102 103 104 --output outputs/upstream-ippo.json
+python -m fighting_fire_together.training --environment modified --timesteps 100000 --seed 0 --output outputs/ippo-modified.json
+python -m fighting_fire_together.evaluation --environment modified --policy ippo --checkpoint outputs/ippo-modified.pt --seeds 100 101 102 103 104 --output outputs/modified-ippo.json
+```
+
+Match map size, spread settings, step limits, and agent counts when comparing runs; use `--alpha` to test different fire-spread rates. Training may exceed the requested timestep budget by up to one episode. MAPPO and QMIX are future work; this baseline code does not implement them yet.
 
 ## Attribution
 
@@ -37,4 +60,4 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, direct suppression, and building stakes while reusing upstream wildfire dynamics. The learning algorithms, tank refill stretch feature, and full experiment runner remain to be added. The shared-reward environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, direct suppression, and building stakes while reusing upstream wildfire dynamics. Random/greedy evaluation and an IPPO training path are included. MAPPO, learned or hand-coded communication strategies, the tank refill stretch feature, and larger-scale experiment orchestration remain future work. The shared-reward environment is a research prototype, not a validated wildfire model.
