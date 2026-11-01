@@ -8,8 +8,8 @@ def main() -> None:
     obs, info = env.reset(seed=7)
     total_reward = 0.0
     while True:
-        obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
-        total_reward += reward
+        obs, rewards, terminated, truncated, info = env.step(env.action_space.sample())
+        total_reward += next(iter(rewards.values()))
         if terminated or truncated:
             break
     print({**info, "episode_reward": round(total_reward, 2)})

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
-import gymnasium as gym
 import gym_multigrid  # noqa: F401 - registers the upstream environment id
+import gymnasium as gym
 import numpy as np
-from gymnasium import spaces
-
 from gym_multigrid.core.constants import STATE_IDX_TO_COLOR_WILDFIRE
 from gym_multigrid.envs.wildfire import WildfireEnv
+from gymnasium import spaces
+
+
+@dataclass(frozen=True)
+class AgentRole:
+    view_radius: int
+    movement_period: int
+    can_extinguish: bool
+    sends_messages: bool
+    receives_messages: bool
 
 
 class FightingFireTogetherEnv(gym.Wrapper):
@@ -32,6 +41,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         max_steps: int = 100,
         scout_view_radius: int = 7,
         extinguisher_view_radius: int = 2,
+        communication_enabled: bool = True,
         message_count: int = 5,
         building_count: int = 3,
         building_loss_penalty: float = 20.0,
@@ -47,9 +57,25 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_count = scout_count
         self.extinguisher_count = extinguisher_count
         self.agent_count = scout_count + extinguisher_count
-        self.scout_view_radius = scout_view_radius
-        self.extinguisher_view_radius = extinguisher_view_radius
+        scout_role = AgentRole(
+            view_radius=scout_view_radius,
+            movement_period=1,
+            can_extinguish=False,
+            sends_messages=True,
+            receives_messages=False,
+        )
+        extinguisher_role = AgentRole(
+            view_radius=extinguisher_view_radius,
+            movement_period=2,
+            can_extinguish=True,
+            sends_messages=False,
+            receives_messages=True,
+        )
+        self.agent_roles = (
+            (scout_role,) * scout_count + (extinguisher_role,) * extinguisher_count
+        )
         self.message_count = message_count
+        self.communication_enabled = communication_enabled
         self.building_count = max(0, building_count)
         self.building_loss_penalty = building_loss_penalty
         self.messages = np.zeros(scout_count, dtype=np.int64)
@@ -111,6 +137,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def upstream(self) -> WildfireEnv:
         return self.env
 
+    def _role_for(self, agent_index: int) -> AgentRole:
+        return self.agent_roles[agent_index]
+
     def _place_buildings(self) -> None:
         trees = [
             obj
@@ -126,11 +155,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def _agent_map(self, observation: np.ndarray, agent_index: int) -> np.ndarray:
         base = self.upstream
         layers = observation[:-1].reshape(base.obs_depth, self._map_side, self._map_side).copy()
-        radius = (
-            self.scout_view_radius
-            if agent_index < self.scout_count
-            else self.extinguisher_view_radius
-        )
+        radius = self._role_for(agent_index).view_radius
         # Upstream observations are ego-centered toroidal maps with the agent at (0,0).
         coords = np.arange(self._map_side)
         wrapped_dist = np.minimum(coords, self._map_side - coords)
@@ -146,8 +171,10 @@ class FightingFireTogetherEnv(gym.Wrapper):
             building_map[y % self._map_side, x % self._map_side] = 1
         for i in range(self.agent_count):
             key = str(i)
-            radius = self.scout_view_radius if i < self.scout_count else self.extinguisher_view_radius
+            role = self._role_for(i)
+            radius = role.view_radius
             pos = self.upstream.agents[i].pos
+            # Shift world coordinates into the agent-centered, wrapped observation grid.
             rows = (np.arange(self._map_side) + int(pos[1])) % self._map_side
             cols = (np.arange(self._map_side) + int(pos[0])) % self._map_side
             ego_buildings = building_map[np.ix_(rows, cols)].copy()
@@ -155,7 +182,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
             dist = np.minimum(coords, self._map_side - coords)
             visible = (dist[:, None] <= radius) & (dist[None, :] <= radius)
             ego_buildings[~visible] = 0
-            heard = self.messages.copy() if i >= self.scout_count else np.zeros(self.scout_count, dtype=np.int64)
+            heard = (
+                self.messages.copy()
+                if role.receives_messages and self.communication_enabled
+                else np.zeros(self.scout_count, dtype=np.int64)
+            )
             result[key] = {
                 "map": self._agent_map(observations[key], i),
                 "buildings": ego_buildings.reshape(-1),
@@ -184,24 +215,30 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def step(self, action: dict[str, Any]):
         moves = dict(action["moves"])
         new_messages = np.asarray(
-            [action["messages"][str(i)] for i in range(self.scout_count)],
+            [
+                action["messages"][str(i)]
+                for i, role in enumerate(self.agent_roles)
+                if role.sends_messages
+            ],
             dtype=np.int64,
         )
 
-        # Extinguishers move every other step; scouts can move at every step.
-        if self.upstream.step_count % 2 == 1:
-            for i in range(self.scout_count, self.agent_count):
+        for i, role in enumerate(self.agent_roles):
+            # step_count is checked before stepping, so period 2 moves at counts 0, 2, 4, ...
+            if self.upstream.step_count % role.movement_period != 0:
                 moves[str(i)] = self.upstream.actions.STILL
 
         old_healthy = self._metrics()["healthy_trees"]
         old_lost = self._lost_buildings
         observations, rewards, terminated, truncated, infos = self.upstream.step(moves)
 
-        # Extinguishers directly suppress fire on their cell, restoring that tree.
-        for i in range(self.scout_count, self.agent_count):
+        for i, role in enumerate(self.agent_roles):
+            if not role.can_extinguish:
+                continue
             x, y = map(int, self.upstream.agents[i].pos)
             tree = self.upstream.helper_grid.get(x, y)
             if tree is not None and tree.type == "tree" and tree.state == 1:
+                # Keep the simulation state and rendered grid synchronized after suppression.
                 tree.state = 0
                 tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
                 self.upstream.trees_on_fire -= 1
@@ -216,11 +253,16 @@ class FightingFireTogetherEnv(gym.Wrapper):
         )
         building_cost = (self._lost_buildings - old_lost) * self.building_loss_penalty
         metrics = self._metrics()
-        # Shared outcome reward: tree survival, saved buildings, and no spotting bonus.
+        # Reward changes in healthy trees, penalize newly lost buildings, and share it across agents.
         team_reward = metrics["healthy_trees"] - old_healthy - building_cost
         rewards = {key: float(team_reward) for key in rewards}
 
-        self.messages = new_messages
+        # Returned observations expose these messages to extinguishers for the next action.
+        self.messages = (
+            new_messages
+            if self.communication_enabled
+            else np.zeros(self.scout_count, dtype=np.int64)
+        )
         terminated = terminated or self.upstream.trees_on_fire == 0
         if terminated:
             raw_observations = self.upstream._get_obs()
