@@ -264,11 +264,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
             else np.zeros(self.scout_count, dtype=np.int64)
         )
         terminated = terminated or self.upstream.trees_on_fire == 0
-        if terminated:
-            raw_observations = self.upstream._get_obs()
-            observations = {
-                str(i): raw_observations[i] for i in range(self.agent_count)
-            }
+        # Upstream observations precede suppression; refresh even on continuing episodes.
+        raw_observations = self.upstream._get_obs()
+        observations = {
+            str(i): raw_observations[i] for i in range(self.agent_count)
+        }
         metrics.update(
             forest_saved=metrics["healthy_trees"],
             time_to_contain=self.upstream.step_count if terminated else None,

@@ -48,7 +48,7 @@ class GreedyPolicy:
             side = upstream.grid_size_without_walls + 1
             layers = np.asarray(map_observation[:-1]).reshape(depth, side, side)
             burning_cells = np.argwhere(layers[1] > 0.5)
-            direction = self._direction_to_nearest_fire(burning_cells, side)
+            direction = self._direction_to_nearest_fire(burning_cells, side, layers[3])
 
             if scout_count and agent_index < scout_count:
                 moves[key] = direction or int(self.rng.integers(1, 5))
@@ -69,10 +69,13 @@ class GreedyPolicy:
         return moves
 
     def _direction_to_nearest_fire(
-        self, burning_cells: np.ndarray, side: int
+        self, burning_cells: np.ndarray, side: int, walls: np.ndarray
     ) -> int:
         targets = [
-            (self._wrapped_delta(int(row), side), self._wrapped_delta(int(col), side))
+            (
+                self._wall_aware_delta(int(row), side, walls[:, 0]),
+                self._wall_aware_delta(int(col), side, walls[0, :]),
+            )
             for row, col in burning_cells
         ]
         targets = [(dy, dx) for dy, dx in targets if dx or dy]
@@ -85,5 +88,14 @@ class GreedyPolicy:
         return int(WildfireActions.SOUTH if dy > 0 else WildfireActions.NORTH)
 
     @staticmethod
-    def _wrapped_delta(coordinate: int, side: int) -> int:
-        return coordinate if coordinate <= side // 2 else coordinate - side
+    def _wall_aware_delta(coordinate: int, side: int, walls: np.ndarray) -> int:
+        """Decode wrapped coordinates without taking a shortcut through a visible wall."""
+        if coordinate == 0:
+            return 0
+        candidates = (coordinate, coordinate - side)
+        for delta in sorted(candidates, key=abs):
+            step = 1 if delta > 0 else -1
+            path = np.arange(step, delta + step, step) % side
+            if not np.any(walls[path] > 0.5):
+                return delta
+        return min(candidates, key=abs)

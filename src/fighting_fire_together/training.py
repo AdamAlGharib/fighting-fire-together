@@ -68,17 +68,18 @@ class IPPOPolicy:
 
 
 def _advantages(rollout: dict[str, list[Any]]) -> tuple[torch.Tensor, torch.Tensor]:
+    gamma, gae_lambda = 0.99, 0.95
     advantage = 0.0
     results = [0.0] * len(rollout["rewards"])
     for i in reversed(range(len(results))):
         bootstrap = 0.0 if rollout["terminated"][i] else 1.0
         delta = (
             rollout["rewards"][i]
-            + 0.99 * rollout["next_values"][i] * bootstrap
+            + gamma * rollout["next_values"][i] * bootstrap
             - rollout["values"][i]
         )
         continuation = 0.0 if rollout["done"][i] else 1.0
-        advantage = delta + 0.95 * continuation * advantage
+        advantage = delta + gamma * gae_lambda * continuation * advantage
         results[i] = advantage
     values = torch.tensor(rollout["values"], dtype=torch.float32)
     advantages = torch.tensor(results, dtype=torch.float32)
