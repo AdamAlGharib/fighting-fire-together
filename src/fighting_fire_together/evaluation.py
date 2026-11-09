@@ -7,6 +7,7 @@ import json
 import random
 from pathlib import Path
 from typing import Any
+import time
 
 import gymnasium as gym
 import numpy as np
@@ -17,6 +18,7 @@ from .policies import GreedyPolicy, RandomPolicy
 
 
 def make_environment(args: argparse.Namespace) -> gym.Env:
+    render_options = {"render_mode": "human"} if getattr(args, "render", False) else {}
     if args.environment == "upstream":
         positions = [(1, 1), (args.size - 2, args.size - 2)]
         positions.extend(
@@ -33,6 +35,7 @@ def make_environment(args: argparse.Namespace) -> gym.Env:
             num_agents=args.agents,
             agent_start_positions=tuple(positions[: args.agents]),
             cooperative_reward=True,
+            **render_options,
         )
     return FightingFireTogetherEnv(
         size=args.size,
@@ -42,22 +45,27 @@ def make_environment(args: argparse.Namespace) -> gym.Env:
         scout_count=args.scouts,
         extinguisher_count=args.extinguishers,
         communication_enabled=getattr(args, "communication", False),
+        **render_options,
     )
 
 
-def run_episode(env: gym.Env, policy: Any, seed: int) -> dict[str, Any]:
+def run_episode(env: gym.Env, policy: Any, seed: int, render: bool = False) -> dict[str, Any]:
     # The upstream environment uses process-global RNGs for movement and fire spread.
     np_state, random_state = np.random.get_state(), random.getstate()
     np.random.seed(seed)
     random.seed(seed)
     try:
         observations, _ = env.reset(seed=seed)
+        if render: env.render()
         env.action_space.seed(seed)
         reward = 0.0
         terminated = truncated = False
         while not (terminated or truncated):
             action = policy.act(observations, env.action_space, env)
             observations, rewards, terminated, truncated, info = env.step(action)
+            if render:
+                env.render()
+                time.sleep(0.05)
             reward += float(rewards["0"])
 
         trees = [
@@ -65,6 +73,8 @@ def run_episode(env: gym.Env, policy: Any, seed: int) -> dict[str, Any]:
             if obj is not None and obj.type == "tree"
         ]
         info = info.get("0", info)
+        if render:
+            input("Episode finished. Press Enter in the terminal to close the grid: ")
         return {
             "seed": seed,
             "reward": reward,
@@ -77,6 +87,14 @@ def run_episode(env: gym.Env, policy: Any, seed: int) -> dict[str, Any]:
     finally:
         np.random.set_state(np_state)
         random.setstate(random_state)
+        # Upstream inherits Gymnasium's no-op close(), so close its figure explicitly.
+        if render:
+            window = getattr(env.unwrapped, "window", None)
+            if window is not None:
+                from matplotlib import pyplot as plt
+
+                plt.close(window.fig)
+                env.unwrapped.window = None
 
 
 def evaluate(args: argparse.Namespace) -> Path:
@@ -100,7 +118,7 @@ def evaluate(args: argparse.Namespace) -> Path:
     for seed in seeds:
         env = make_environment(args)
         try:
-            episodes.append(run_episode(env, policy_factory(seed), seed))
+            episodes.append(run_episode(env, policy_factory(seed), seed, render=getattr(args, "render", False)))
         finally:
             env.close()
 
@@ -144,6 +162,7 @@ def main() -> None:
     parser.add_argument("--extinguishers", type=int, default=3)
     parser.add_argument("--communication", action="store_true")
     parser.add_argument("--output", default="outputs/evaluation.json")
+    parser.add_argument("--render", action="store_true", help="Display the wildfire grid during evaluation")
     evaluate(parser.parse_args())
 
 

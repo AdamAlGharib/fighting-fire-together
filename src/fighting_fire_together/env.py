@@ -140,6 +140,24 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def _role_for(self, agent_index: int) -> AgentRole:
         return self.agent_roles[agent_index]
 
+    def render(self):
+        """Colour building tiles without changing simulation or observation state."""
+        building_colors = {0: "purple", 1: "red", 2: "grey"}
+        original_colors = []
+        seen = set()
+        try:
+            for grid in (self.upstream.grid, self.upstream.helper_grid):
+                for x, y in self.building_positions:
+                    tile = grid.get(x, y)
+                    if tile is not None and tile.type == "tree" and id(tile) not in seen:
+                        seen.add(id(tile))
+                        original_colors.append((tile, tile.color))
+                        tile.color = building_colors[tile.state]
+            return self.upstream.render()
+        finally:
+            for tile, color in original_colors:
+                tile.color = color
+
     def _place_buildings(self) -> None:
         trees = [
             obj
