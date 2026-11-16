@@ -8,10 +8,12 @@ COMP 4900I project: can scouts and extinguishers learn to coordinate through sho
 
 The wrapper adds the deck's proposed rules:
 
-- Scouts have a wide local view, move quickly, cannot suppress fires, and choose a discrete message each step.
+- Scouts have a wide local view, move quickly, cannot suppress fires, and report a fire coordinate each step.
 - Extinguishers have a narrower view, move more slowly, and suppress a fire when they enter its cell.
-- Scout messages use a shared discrete vocabulary and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
-- The hand-coded message IDs are `0 NO_FIRE`, `1 FIRE_HERE`, then `2–9 FIRE_NORTH`, `FIRE_NORTHEAST`, `FIRE_EAST`, `FIRE_SOUTHEAST`, `FIRE_SOUTH`, `FIRE_SOUTHWEST`, `FIRE_WEST`, and `FIRE_NORTHWEST`. Direction is relative to the scout; the grid convention is x-east and y-south. If multiple fires are visible, `encode_hand_coded_message` selects the nearest by Manhattan distance and maps its signed offset to a compass direction. A receiving policy can combine that direction with the scout's shared coordinates to head toward the fire. The environment does not force a scout to choose the hand-coded message.
+- Scout messages use a shared coordinate format and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
+- Each scout sends `[has_target, global_x, global_y]`, with x increasing east and y increasing south. `[1, 12, 4]` reports a fire at grid coordinate `(12, 4)`; `[0, 0, 0]` reports no visible fire. Receivers do not need the scout's location. The message describes the state before the movement action and is delivered in the next observation; the fire can change before the receiver arrives.
+- Use `env.hand_coded_messages()` after reset or a step to select the nearest visible fire per scout, then pass that dictionary as `action["messages"]`. The helper respects scout view radius. `encode_hand_coded_message(visible_global_fire_positions, scout_position)` also supports callers that already have visible fire coordinates. Policies must call these helpers explicitly; random action sampling does not produce hand-coded reports.
+- This replaces the previous direction symbols and `message_count` option. Message actions have three integers per scout and received messages have shape `(scout_count, 3)`. Existing policies/checkpoints expecting compass symbols must be updated. Future learned symbolic messages will require a separate protocol.
 - Set `communication_enabled=False` to remove scout message actions and deliver only neutral message observations. This is an explicit no-communication mode, not a special message token.
 - Fire spreads according to `alpha`, burns out according to `beta`, and episodes end when fire is out, all forest is lost, or the step limit is reached.
 - Buildings are placed as high-value assets; losing one incurs a configurable penalty. Team reward includes forest and building survival, with no spotting bonus.
