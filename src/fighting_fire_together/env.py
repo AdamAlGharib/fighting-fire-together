@@ -2,15 +2,65 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from enum import IntEnum
 from typing import Any
 
-import gymnasium as gym
 import gym_multigrid  # noqa: F401 - registers the upstream environment id
+import gymnasium as gym
 import numpy as np
-from gymnasium import spaces
-
 from gym_multigrid.core.constants import STATE_IDX_TO_COLOR_WILDFIRE
 from gym_multigrid.envs.wildfire import WildfireEnv
+from gymnasium import spaces
+
+
+class ScoutMessage(IntEnum):
+    """Shared hand-coded vocabulary for scout-to-extinguisher signals.
+
+    Directions are relative to the scout: x increases east and y increases south.
+    If multiple fires are visible, the encoded direction points to the nearest one.
+    """
+
+    NO_FIRE = 0
+    FIRE_HERE = 1
+    FIRE_NORTH = 2
+    FIRE_NORTHEAST = 3
+    FIRE_EAST = 4
+    FIRE_SOUTHEAST = 5
+    FIRE_SOUTH = 6
+    FIRE_SOUTHWEST = 7
+    FIRE_WEST = 8
+    FIRE_NORTHWEST = 9
+
+
+def encode_hand_coded_message(
+    burning_offsets: Iterable[tuple[int, int]],
+) -> ScoutMessage:
+    """Encode signed (x, y) offsets of visible fires relative to the scout.
+
+    Offsets use the grid convention x-east/y-south. The nearest fire is selected
+    by Manhattan distance; input order breaks ties.
+    """
+    fires = list(burning_offsets)
+    if not fires:
+        return ScoutMessage.NO_FIRE
+
+    dx, dy = min(fires, key=lambda offset: abs(offset[0]) + abs(offset[1]))
+    if dx == 0 and dy == 0:
+        return ScoutMessage.FIRE_HERE
+    if dy < 0:
+        if dx < 0:
+            return ScoutMessage.FIRE_NORTHWEST
+        if dx > 0:
+            return ScoutMessage.FIRE_NORTHEAST
+        return ScoutMessage.FIRE_NORTH
+    if dy > 0:
+        if dx < 0:
+            return ScoutMessage.FIRE_SOUTHWEST
+        if dx > 0:
+            return ScoutMessage.FIRE_SOUTHEAST
+        return ScoutMessage.FIRE_SOUTH
+    return ScoutMessage.FIRE_WEST if dx < 0 else ScoutMessage.FIRE_EAST
 
 
 class FightingFireTogetherEnv(gym.Wrapper):
@@ -32,15 +82,16 @@ class FightingFireTogetherEnv(gym.Wrapper):
         max_steps: int = 100,
         scout_view_radius: int = 7,
         extinguisher_view_radius: int = 2,
-        message_count: int = 5,
+        message_count: int = len(ScoutMessage),
+        communication_enabled: bool = True,
         building_count: int = 3,
         building_loss_penalty: float = 20.0,
         **upstream_options: Any,
     ) -> None:
         if scout_count < 1 or extinguisher_count < 1:
             raise ValueError("at least one scout and one extinguisher are required")
-        if message_count < 2:
-            raise ValueError("message_count must be at least two")
+        if message_count < len(ScoutMessage):
+            raise ValueError(f"message_count must be at least {len(ScoutMessage)}")
         if size < 7:
             raise ValueError("size must be at least 7")
 
@@ -50,6 +101,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.message_count = message_count
+        self.communication_enabled = communication_enabled
         self.building_count = max(0, building_count)
         self.building_loss_penalty = building_loss_penalty
         self.messages = np.zeros(scout_count, dtype=np.int64)
@@ -76,17 +128,15 @@ class FightingFireTogetherEnv(gym.Wrapper):
         super().__init__(base)
         self._map_side = base.grid_size_without_walls + 1
         self._map_cells = self._map_side**2
-        self.action_space = spaces.Dict(
-            {
-                "moves": base.action_space,
-                "messages": spaces.Dict(
-                    {
-                        str(i): spaces.Discrete(message_count)
-                        for i in range(scout_count)
-                    }
-                ),
-            }
-        )
+        action_spaces = {"moves": base.action_space}
+        if communication_enabled:
+            action_spaces["messages"] = spaces.Dict(
+                {
+                    str(i): spaces.Discrete(message_count)
+                    for i in range(scout_count)
+                }
+            )
+        self.action_space = spaces.Dict(action_spaces)
         self.observation_space = spaces.Dict(
             {
                 str(i): spaces.Dict(
@@ -98,8 +148,13 @@ class FightingFireTogetherEnv(gym.Wrapper):
                             dtype=np.float32,
                         ),
                         "buildings": spaces.MultiBinary(self._map_cells),
+                        # Keep observations structurally stable across comparison
+                        # modes. Disabled communication has only the neutral value.
                         "messages": spaces.MultiDiscrete(
-                            np.full(scout_count, message_count)
+                            np.full(
+                                scout_count,
+                                message_count if communication_enabled else 1,
+                            )
                         ),
                     }
                 )
@@ -155,7 +210,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
             dist = np.minimum(coords, self._map_side - coords)
             visible = (dist[:, None] <= radius) & (dist[None, :] <= radius)
             ego_buildings[~visible] = 0
-            heard = self.messages.copy() if i >= self.scout_count else np.zeros(self.scout_count, dtype=np.int64)
+            heard = (
+                self.messages.copy()
+                if self.communication_enabled and i >= self.scout_count
+                else np.zeros(self.scout_count, dtype=np.int64)
+            )
             result[key] = {
                 "map": self._agent_map(observations[key], i),
                 "buildings": ego_buildings.reshape(-1),
@@ -183,10 +242,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
     def step(self, action: dict[str, Any]):
         moves = dict(action["moves"])
-        new_messages = np.asarray(
-            [action["messages"][str(i)] for i in range(self.scout_count)],
-            dtype=np.int64,
-        )
+        if self.communication_enabled:
+            new_messages = np.asarray(
+                [action["messages"][str(i)] for i in range(self.scout_count)],
+                dtype=np.int64,
+            )
+        else:
+            # No message action is required in this mode.
+            new_messages = np.zeros(self.scout_count, dtype=np.int64)
 
         # Extinguishers move every other step; scouts can move at every step.
         if self.upstream.step_count % 2 == 1:

@@ -10,7 +10,9 @@ The wrapper adds the deck's proposed rules:
 
 - Scouts have a wide local view, move quickly, cannot suppress fires, and choose a discrete message each step.
 - Extinguishers have a narrower view, move more slowly, and suppress a fire when they enter its cell.
-- Messages arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
+- Scout messages use a shared discrete vocabulary and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
+- The hand-coded message IDs are `0 NO_FIRE`, `1 FIRE_HERE`, then `2–9 FIRE_NORTH`, `FIRE_NORTHEAST`, `FIRE_EAST`, `FIRE_SOUTHEAST`, `FIRE_SOUTH`, `FIRE_SOUTHWEST`, `FIRE_WEST`, and `FIRE_NORTHWEST`. Direction is relative to the scout; the grid convention is x-east and y-south. If multiple fires are visible, `encode_hand_coded_message` selects the nearest by Manhattan distance and maps its signed offset to a compass direction. A receiving policy can combine that direction with the scout's shared coordinates to head toward the fire. The environment does not force a scout to choose the hand-coded message.
+- Set `communication_enabled=False` to remove scout message actions and deliver only neutral message observations. This is an explicit no-communication mode, not a special message token.
 - Fire spreads according to `alpha`, burns out according to `beta`, and episodes end when fire is out, all forest is lost, or the step limit is reached.
 - Buildings are placed as high-value assets; losing one incurs a configurable penalty. Team reward includes forest and building survival, with no spotting bonus.
 
