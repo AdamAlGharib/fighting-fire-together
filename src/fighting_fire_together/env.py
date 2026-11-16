@@ -281,11 +281,10 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
         self.messages = new_messages
         terminated = terminated or self.upstream.trees_on_fire == 0
-        if terminated:
-            raw_observations = self.upstream._get_obs()
-            observations = {
-                str(i): raw_observations[i] for i in range(self.agent_count)
-            }
+        # Suppression above changes the grid after the upstream observation was
+        # created. Always refresh so learning sees the actual post-action state.
+        raw_observations = self.upstream._get_obs()
+        observations = {str(i): raw_observations[i] for i in range(self.agent_count)}
         metrics.update(
             forest_saved=metrics["healthy_trees"],
             time_to_contain=self.upstream.step_count if terminated else None,
