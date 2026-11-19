@@ -216,6 +216,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
     def reset(self, **kwargs: Any):
         observations, info = self.upstream.reset(**kwargs)
+        for i in range(self.scout_count):
+            self.upstream.agents[i].color = "white"
         self.messages.fill(0)
         self._place_buildings()
         info = dict(info)

@@ -295,18 +295,26 @@ def train(total_steps=10000, rollout_steps=256, seed=7, output="outputs/mappo", 
         env.close()
 
 
-def evaluate(checkpoint, episodes=10, seed=10000, random_policy=False):
+def evaluate(checkpoint, episodes=10, seed=10000, random_policy=False, human=False):
     """Evaluate a saved policy or random movement in the same environment/seed list."""
     if episodes < 1:
         raise ValueError("episodes must be positive")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    env = FightingFireTogetherEnv(**saved["env_config"])
+
+    env_config = dict(saved["env_config"])
+    if human:
+        env_config["render_mode"] = "human"
+
+    env = FightingFireTogetherEnv(**env_config)
+
     records = []
     try:
         for episode in range(episodes):
             episode_seed = seed + episode
             seed_everything(episode_seed)
             obs, _ = env.reset(seed=episode_seed)
+            if human:
+                env.render()
             env.action_space.seed(episode_seed)
             states = inputs(env, obs)
             if episode == 0:
@@ -332,6 +340,8 @@ def evaluate(checkpoint, episodes=10, seed=10000, random_policy=False):
                 if env.communication_enabled:
                     action["messages"] = env.hand_coded_messages()
                 obs, rewards, terminated, truncated, infos = env.step(action)
+                if human:
+                    env.render()
                 reward_sum += rewards["0"]
                 states = inputs(env, obs)
                 if terminated or truncated:
@@ -363,9 +373,10 @@ def main():
     parser.add_argument("--evaluate", help="Path to a saved model.pt")
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--random-policy", action="store_true")
+    parser.add_argument("--human", action="store_true", help="Show the human readable grid-based environment while evaluating")
     args = parser.parse_args()
     if args.evaluate:
-        records = evaluate(args.evaluate, args.episodes, args.seed, args.random_policy)
+        records = evaluate(args.evaluate, args.episodes, args.seed, args.random_policy, human=args.human)
         print(json.dumps(records, indent=2))
     else:
         train(

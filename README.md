@@ -59,6 +59,9 @@ python -m fighting_fire_together.ippo --evaluate outputs/ippo/model.pt --seed 10
 # Random-movement reference using the same environment and evaluation seeds.
 python -m fighting_fire_together.ippo --evaluate outputs/ippo/model.pt --seed 10000 --random-policy
 
+# Displays a human readable grid of an episode with the trained agents
+python -m fighting_fire_together.ippo --evaluate outputs/ippo/model.pt --episodes 1 --human
+
 # Train a separate no-communication comparison with the same agent roles.
 python -m fighting_fire_together.ippo --steps 10000 --no-communication --output outputs/ippo-no-comms
 ```
@@ -114,6 +117,9 @@ python -m fighting_fire_together.mappo --evaluate outputs/mappo/model.pt --seed 
 
 # Random-movement reference using the same environment and evaluation seeds.
 python -m fighting_fire_together.mappo --evaluate outputs/mappo/model.pt --seed 10000 --random-policy
+
+# Displays a human readable grid of an episode with the trained agents
+python -m fighting_fire_together.mappo --evaluate outputs/mappo/model.pt --episodes 1 --human
 
 # Train a separate no-communication comparison with the same agent roles.
 python -m fighting_fire_together.mappo --steps 10000 --no-communication --output outputs/mappo-no-comms
