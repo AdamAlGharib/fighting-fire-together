@@ -256,18 +256,27 @@ class FightingFireTogetherEnv(gym.Wrapper):
         old_lost = self._lost_buildings
         observations, rewards, terminated, truncated, infos = self.upstream.step(moves)
 
-        # Extinguishers directly suppress fire on their cell, restoring that tree.
+        # Extinguishers directly suppress fire on their cell and all surrounding cells, restoring any burning tiles.
         for i in range(self.scout_count, self.agent_count):
             x, y = map(int, self.upstream.agents[i].pos)
-            tree = self.upstream.helper_grid.get(x, y)
-            if tree is not None and tree.type == "tree" and tree.state == 1:
-                tree.state = 0
-                tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
-                self.upstream.trees_on_fire -= 1
-                grid_tree = self.upstream.grid.get(x, y)
-                if grid_tree is not None and grid_tree.type == "tree":
-                    grid_tree.state = 0
-                    grid_tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
+
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    target_x = x + dx
+                    target_y = y + dy
+
+                    if not(0 <= target_x < self.upstream.grid_size and 0 <= target_y < self.upstream.grid_size):
+                        continue
+
+                    tree = self.upstream.helper_grid.get(target_x, target_y)
+                    if tree is not None and tree.type == "tree" and tree.state == 1:
+                        tree.state = 0
+                        tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
+                        self.upstream.trees_on_fire -= 1
+                        grid_tree = self.upstream.grid.get(target_x, target_y)
+                        if grid_tree is not None and grid_tree.type == "tree":
+                            grid_tree.state = 0
+                            grid_tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
 
         self._lost_buildings = sum(
             (tree := self.upstream.helper_grid.get(x, y)) is None or tree.state == 2

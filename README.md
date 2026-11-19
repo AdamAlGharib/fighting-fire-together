@@ -9,7 +9,7 @@ COMP 4900I project: can scouts and extinguishers learn to coordinate through sho
 The wrapper adds the deck's proposed rules:
 
 - Scouts have a wide local view, move quickly, cannot suppress fires, and report a fire coordinate each step.
-- Extinguishers have a narrower view, move more slowly, and suppress a fire when they enter its cell.
+- Extinguishers have a narrower view, move more slowly, and suppress a fire when they enter its cell. - EDIT: The environment has been adjusted so that extinguishers suppress fire in the occupying tile as well as all surrounding tiles.
 - Scout messages use a shared coordinate format and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
 - Each scout sends `[has_target, global_x, global_y]`, with x increasing east and y increasing south. `[1, 12, 4]` reports a fire at grid coordinate `(12, 4)`; `[0, 0, 0]` reports no visible fire. Receivers do not need the scout's location. The message describes the state before the movement action and is delivered in the next observation; the fire can change before the receiver arrives.
 - Use `env.hand_coded_messages()` after reset or a step to select the nearest visible fire per scout, then pass that dictionary as `action["messages"]`. The helper respects scout view radius. `encode_hand_coded_message(visible_global_fire_positions, scout_position)` also supports callers that already have visible fire coordinates. Policies must call these helpers explicitly; random action sampling does not produce hand-coded reports.
@@ -90,5 +90,68 @@ per-episode JSON; it uses deterministic actor argmax and never updates weights.
 Seed lists control the upstream Python/NumPy RNGs as well as Torch and Gym.
 Short smoke runs check execution and weight updates, not improved firefighting;
 compare multiple independent training seeds before making performance claims.
-The baseline setup currently includes IPPO and random movement; greedy, MAPPO,
-and QMIX are not implemented in this checkout.
+The baseline setup currently includes IPPO and random movement; greedy and QMIX are not implemented in this checkout.
+
+## MAPPO Learner
+MAPPO uses one movement actor per agent and one centralized team critic. Each actor only receives its local observations. The critic receives all agents' observations in numeric order in correspondence with agent-ID. This combines the teams obervations, though it does not reveal hidden areas to the agents.
+
+Actors have separate parameters and optimizers. The centralized critic provides a shared team advantage for PPO updates. During evaluation, only the actors are used, and they select actions with the highest-probability movement.
+
+Movement is learned; scout messages remain hand-coded reports of visible fire coordinates. Messaging is enabled by default.
+
+Install the training dependencies in your active virtual environment:
+```bash
+python -m pip install -e '.[train,dev]'
+```
+
+You can run commands from the repository root:
+```bash
+# Train four actor models (one scout, three extinguishers) with once centralized critic.
+python -m fighting_fire_together.mappo --steps 10000 --output outputs/mappo
+
+# Evaluate the saved movement policies on held-out seeds.
+python -m fighting_fire_together.mappo --evaluate outputs/mappo/model.pt --seed 10000
+
+# Random-movement reference using the same environment and evaluation seeds.
+python -m fighting_fire_together.mappo --evaluate outputs/mappo/model.pt --seed 10000 --random-policy
+
+# Train a separate no-communication comparison with the same agent roles.
+python -m fighting_fire_together.mappo --steps 10000 --no-communication --output outputs/mappo-no-comms
+```
+
+Training writes `model.pt` (evaluation weights and environment configuration) and
+`training.json` (completed episodes, losses, entropy, settings). The checkpoint is
+for evaluation, not exact optimizer-state training resumption. Evaluation prints
+per-episode JSON; it uses deterministic actor argmax and never updates weights.
+Seed lists control the upstream Python/NumPy RNGs as well as Torch and Gym.
+Short smoke runs check execution and weight updates, not improved firefighting;
+compare multiple independent training seeds before making performance claims.
+The baseline setup currently includes IPPO and random movement and the implementation for MAPPO - one of the candidate solutions; greedy and QMIX are not implemented in this checkout.
+
+Please note that the MAPPO implementation was based on the IPPO implementation. This is in order to minimize the differences between the two algorithms and more effectively study the differences between actor-based critics and a centralized critic evaluating the team's performance as a whole.
+
+## IPPO/MAPPO Comparison Runner
+Run the automated comparison from the repository root:
+```bash
+python tests/run_policy_comparison.py
+```
+
+The script runs both IPPO and MAPPO with
+- Training seeds 7, 8, and 9
+- 100,000 environment steps per training seed
+- 256-step rollouts
+- 17 x 17 environment with 100-step episode limit
+- Hand-coded communication
+- 100 learned-policy evaluation using seeds 10000-10099
+- 100 randome-movement evaluation episodes using the same seed range
+
+This totals six training runs, 600,000 environment steps, and 7 evaluations. Execution time can take several hours, and experiment setting are currently hard-coded rather than command-line-arguments.
+
+Results are saved under "outputs/policy_comparison_<timestamp>/:
+<algorithm>._seed<seed>/console.log": training progress
+<algorithm>._seed<seed>/evaluation.json": results from evaluation on a per episode basis
+<algorithm>._seed<seed>/model.pt": trained model
+<algorithm>._seed<seed>/random-evaluation.json": results from evaluation of baseline random policy on a per episode basis
+<algorithm>._seed<seed>/training.json": training metrics and results
+settings.json": experiment settings
+summary.json": summary of all evaluations for all algorithms
