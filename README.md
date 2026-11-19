@@ -145,7 +145,7 @@ The script runs both IPPO and MAPPO with
 - 100 learned-policy evaluation using seeds 10000-10099
 - 100 randome-movement evaluation episodes using the same seed range
 
-This totals six training runs, 600,000 environment steps, and 7 evaluations. Execution time can take several hours, and experiment setting are currently hard-coded rather than command-line-arguments.
+This totals six training runs and 600,000 environment steps. Execution time can take several hours, and experiment setting are currently hard-coded rather than command-line-arguments.
 
 Results are saved under "outputs/policy_comparison_<timestamp>/:
 <algorithm>._seed<seed>/console.log": training progress
