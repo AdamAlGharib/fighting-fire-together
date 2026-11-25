@@ -24,7 +24,7 @@ The prof's diagnosis (Nov 23) was right: the main problems were the setup, not I
 
 After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with fixed spawns that turned out to be largely a memorised route. Fixing (4) made the scouts spread out, find, and report fires, but extinguishers still ignored the reports (2.14, run 2 in 4.5). Encoding each report relative to the receiver and rewarding extinguishers for approaching *reported* fires fixed that: run 3 (4.6) is the first run with random spawns where extinguishers head to reported fires and MAPPO clearly beats random (stage 2: 50-60% contained vs 5%). Remaining: three simultaneous fires, some late-stage regression, and two-tile jitter. The memory study (4.7) found recurrent (GRU) actors the best memory option (consistent gain on random-start fires, +11% parameters, 1.28x training time), but no memory option removed extinguisher jitter. Investigating the jitter (2.16, 4.8) found a training flaw: extinguishers chose an action on every step but only moved on every other one, and the ignored choices were trained on as if they mattered, so half of their policy-gradient samples were noise. Masking those steps to STILL, with coverage weight 0.5, is the largest improvement so far: 98/100/55/70% contained on stages 1/2/3/random vs 50/22/2/18% for the same setup without the mask (and 65/50/15/45% for run 3). Extinguisher position sharing with per-agent difference rewards (2.17) may add a smaller gain on random starts, but that gain is within evaluation noise, and it does not yet produce a division of labour. The memory options were removed afterwards (4.7).
 
-**How much to trust these numbers (details in 4.8, "Reliability").** Each contained percentage is the share of 20 fixed test episodes per scenario, averaged over two training seeds. The mask's improvement is consistent in every run (all four masked runs beat both unmasked runs on every scenario, by far more than evaluation noise) and matches the diagnosed mechanism, so we treat it as real; with only 2 seeds per arm it is not yet a formal significance result. Differences of about 10-15 points between the newer arms (e.g. coordination vs mask only) are within noise. Before the final report: re-evaluate on 100 episodes per scenario and train at least 3-5 seeds per arm.
+**How much to trust these numbers (details in 4.8, "Reliability").** Each contained percentage is the share of 20 fixed test episodes per scenario, averaged over two training seeds. The mask's improvement is consistent in every run (all four masked runs beat both unmasked runs on every scenario, by far more than evaluation noise) and matches the diagnosed mechanism, so we treat it as real; with only 2 seeds per arm it is not yet a formal significance result. Differences of about 10-15 points between the newer arms (e.g. coordination vs mask only) are within noise. Before the final report: re-evaluate on 100 episodes per scenario and train at least 3-5 seeds per arm. IPPO on the same settings (4.9) is roughly tied with MAPPO and also benefits fully from the fix.
 
 ## 2. Issues and fixes
 
@@ -389,6 +389,29 @@ Verdicts:
 
 To firm up before the final report: re-evaluate the existing checkpoints on 100 episodes per scenario (cheap; cuts evaluation noise to about +/-5-7 points), train seeds 9-11 for the control, mask, and coordination arms, and report per-seed values or mean +/- spread next to every mean.
 
+### 4.9 IPPO vs MAPPO on the final settings
+
+IPPO trained on exactly the two best MAPPO arms of 4.8 (same settings, seeds 7 and 8, same 20-episode evaluation suite): `python scripts/run_jitter_study.py --study ippo-study --algorithm ippo --arms mask_cw0.5,coord_cw0.5`. Outputs: `outputs/runs/100k/ippo-study/`, logs in `outputs/logs/100k/ippo-study/`.
+
+| setup (mean of seeds 7, 8) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 | training time |
+|---|---|---|---|---|---|
+| random movement | 35% | 5% | 0% | 20% | - |
+| MAPPO, no wait-step fix (start of this work) | 50% | 22% | 2% | 18% | 49 min |
+| MAPPO, fix, coverage 0.5 | 98% | 100% | 55% | 70% | 45 min |
+| IPPO, fix, coverage 0.5 | 90% | 82% | 62% | 78% | 39 min |
+| MAPPO, fix + coordination | 98% | 95% | 60% | 82% | 51 min |
+| IPPO, fix + coordination | 98% | 92% | 82% | 70% | 40 min |
+
+Per-seed contained (out of 20): IPPO fix 19/16/13/16 and 17/17/12/15; IPPO fix + coordination 19/18/14/9 and 20/19/19/19 (MAPPO per seed in 4.8). Task reward, same order (IPPO): fix -2/-8/-24/-20; fix + coordination 0/-3/-10/-19. Extinguisher back-and-forth 11-21%, as for MAPPO. Training times are wall-clock with several runs in parallel, so only roughly comparable.
+
+Findings:
+
+- **The wait-step fix helps both algorithms.** IPPO with the fix far exceeds the unfixed MAPPO control on every scenario, so the fix is not specific to MAPPO's centralized critic.
+- **IPPO and MAPPO are roughly tied.** MAPPO is ahead on stages 1-2 with the fix alone (stage 2: 20 and 20 of 20 vs 16 and 17, consistent on both seeds but only 3-4 episodes); IPPO is ahead on three fires (62-82% vs 55-60%) on every matched seed, but by only 1-5 episodes of 20; on random starts the algorithms trade places (one IPPO coordination seed contained only 9 of 20). None of the differences clearly exceeds the evaluation and seed noise in 4.8. This matches the literature, where IPPO is often competitive with MAPPO (Schroeder de Witt et al., 2020; Yu et al., 2022).
+- **A likely reason MAPPO gains little:** its critic sees only the concatenated local observations, not a true global state, so it knows little more than the actors together. The planned meta-map critic input (task 6) is the change that would test centralized training properly.
+- **IPPO trains about 15-20% faster** (smaller critic inputs).
+- **No division of labour with IPPO either:** the closest extinguisher heads for a report about as often as the others (rank 0/1/2: 57-76% / 58-80% / 60-85%).
+
 ## 5. Open work
 
 - **Division of labour between extinguishers (2.17).** Measure it where it matters (two separate reports at once), then try a stronger per-agent signal (larger coverage weight under `agent_coverage`, or reporting fire clusters so "this patch needs two" is explicit; ties into the meta-map).
@@ -396,7 +419,7 @@ To firm up before the final report: re-evaluate the existing checkpoints on 100 
 
 - **Meta-map / global critic state (task 6).** Fire clusters (centre and size) as coverage targets and as the MAPPO critic input. Hook points: `env.coverage_targets()` and `MAPPO.critic_input`.
 - **Learned messages** (proposal's main experiment) and the message-shuffle test.
-- **IPPO runs on the same settings** for the IPPO vs MAPPO comparison, and multiple training seeds (at least 3) before claiming differences.
+- **IPPO vs MAPPO (4.9): done on 2 seeds, roughly tied.** Needs at least 3-5 seeds and 100-episode evaluations before claiming a difference; a meta-map critic input is the change most likely to separate them.
 - **Partially observing greedy baseline** (the proposal's "greedy policy"), distinct from the oracle.
 - **Threshold-based curriculum promotion** (alternative to 2.12).
 - **Parameter sharing within a role** (the proposal's "one network per role"); currently one network per agent.

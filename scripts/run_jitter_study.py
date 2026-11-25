@@ -10,6 +10,7 @@ diagnosed with ``diagnose_extinguishers.py`` and a summary is written:
 
     python scripts/run_jitter_study.py
     python scripts/run_jitter_study.py --study repro-check --arms coord_cw0.5 --seeds 7
+    python scripts/run_jitter_study.py --study ippo-study --algorithm ippo --arms mask_cw0.5
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from fighting_fire_together.training import train
 
 CURRICULUM = "1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000"
 SETTINGS = {
-    "algorithm": "mappo",
     "rollout_steps": 256,
     "replay": 0.3,
     "eval_episodes": 20,
@@ -58,10 +58,10 @@ ARMS = {
 STEPS = sum(stage.steps for stage in parse_curriculum(CURRICULUM))
 
 
-def run_arm(study: str, arm: str, seed: int) -> Path:
+def run_arm(study: str, arm: str, seed: int, algorithm: str) -> Path:
     output = run_directory(f"{study}/{arm}_seed{seed}", STEPS)
     train(
-        SETTINGS["algorithm"],
+        algorithm,
         curriculum=parse_curriculum(CURRICULUM),
         output=output,
         rollout_steps=SETTINGS["rollout_steps"],
@@ -103,19 +103,20 @@ def main() -> None:
     parser.add_argument("--study", default="jitter-study", help="Folder name under runs/100k")
     parser.add_argument("--arms", default=",".join(ARMS), help="Comma-separated subset of arms")
     parser.add_argument("--seeds", default="7,8")
+    parser.add_argument("--algorithm", choices=("mappo", "ippo"), default="mappo")
     args = parser.parse_args()
     arms = args.arms.split(",")
     seeds = [int(s) for s in args.seeds.split(",")]
     unknown = set(arms) - set(ARMS)
     if unknown:
         parser.error(f"unknown arms {sorted(unknown)}; choose from {list(ARMS)}")
-    jobs = [(args.study, arm, seed) for arm in arms for seed in seeds]
+    jobs = [(args.study, arm, seed, args.algorithm) for arm in arms for seed in seeds]
     with ProcessPoolExecutor(max_workers=len(jobs)) as pool:
         for output in pool.map(run_arm, *zip(*jobs, strict=True)):
             print(f"done: {output}", flush=True)
     summary = summary_table(args.study, arms, seeds)
     path = run_directory(args.study, STEPS) / "summary.md"
-    path.write_text(f"# {args.study}\n\nCurriculum `{CURRICULUM}`, settings {json.dumps(SETTINGS)}\n\n"
+    path.write_text(f"# {args.study} ({args.algorithm.upper()})\n\nCurriculum `{CURRICULUM}`, settings {json.dumps(SETTINGS)}\n\n"
                     f"{summary}\n")
     print(summary)
 
