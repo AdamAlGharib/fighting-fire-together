@@ -1,7 +1,7 @@
 """Factory for the imported Tran Research Group wildfire baseline."""
 
-import gymnasium as gym
 import gym_multigrid  # noqa: F401 - registers the upstream environment id
+import gymnasium as gym
 
 
 def make_upstream_baseline(**kwargs):
