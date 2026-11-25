@@ -12,7 +12,7 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-from .env import FightingFireTogetherEnv
+from .env import FIRE_STAGES, FightingFireTogetherEnv
 
 
 class Actor(nn.Module):
@@ -368,6 +368,12 @@ def main():
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--size", type=int, default=17)
     parser.add_argument("--max-steps", type=int, default=100)
+    parser.add_argument(
+        "--fire-stage", choices=FIRE_STAGES, help="Set the initial fire layout for training"
+    )
+    parser.add_argument(
+        "--reignition-cooldown", type=int, help="Number of steps suppressed tiles cannot reignite"
+    )
     parser.add_argument("--no-communication", action="store_true")
     parser.add_argument("--output", default="outputs/mappo")
     parser.add_argument("--evaluate", help="Path to a saved model.pt")
@@ -384,6 +390,8 @@ def main():
             args.rollout_steps,
             args.seed,
             args.output,
+            fire_stage=args.fire_stage,
+            reignition_cooldown=args.reignition_cooldown,
             size=args.size,
             max_steps=args.max_steps,
             communication_enabled=not args.no_communication,

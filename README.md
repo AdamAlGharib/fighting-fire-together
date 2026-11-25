@@ -161,3 +161,25 @@ Results are saved under "outputs/policy_comparison_<timestamp>/:
 <algorithm>._seed<seed>/training.json": training metrics and results
 settings.json": experiment settings
 summary.json": summary of all evaluations for all algorithms
+
+## Fire ignition stages and reignition cooldown
+
+Both trainers accept `--fire-stage 1`, `2`, `3`, or `random`. The first
+three stages use one, two, or three fixed ignition tiles, adding one
+tile per stage. The random stage starts with one seeded ignition away
+from occupied spawn tiles and buildings. For a given map size and agent
+configuration, buildings and spawn positions are fixed across stages.
+Fire can still spread and burn out in every stage.
+
+With a fire stage selected, a tile extinguished on step 10 is protected
+from reignition on steps 11–13 and eligible again on step 14. Override
+the duration with `--reignition-cooldown`; use `0` to disable it.
+Omitting both flags preserves the original randomized setup.
+
+```bash
+python -m fighting_fire_together.ippo --fire-stage 1 --steps 10000
+python -m fighting_fire_together.mappo --fire-stage random --reignition-cooldown 3 --steps 10000
+```
+
+A checkpoint records the stage and cooldown used in training and
+reuses them during evaluation.
