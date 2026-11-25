@@ -5,13 +5,12 @@ evaluation seeds. Random movement and the privileged oracle are scored on the
 same suite as lower and upper reference points.
 """
 
-import contextlib
 import json
 import time
-from pathlib import Path
 
 from fighting_fire_together.curriculum import parse_curriculum
 from fighting_fire_together.evaluation import evaluation_suite
+from fighting_fire_together.paths import run_directory
 from fighting_fire_together.policies import OraclePolicy, RandomPolicy
 from fighting_fire_together.training import train
 
@@ -20,6 +19,7 @@ SETTINGS = {
     "curriculum": "1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000",
     "algorithms": ["ippo", "mappo"],
     "rollout_steps": 256,
+    "replay": 0.3,
     "training_seeds": [7, 8, 9],
     "eval_episodes": 50,
     "eval_seed": 10000,
@@ -29,18 +29,23 @@ SETTINGS = {
         "scout_count": 2,
         "extinguisher_count": 3,
         "communication_enabled": True,
-        "coverage_weight": 0.1,
+        "random_spawn": True,
+        # Best settings of the jitter study (report notes 4.8), mask-only arm.
+        "coverage_weight": 0.5,
         "explore_weight": 0.02,
         "spot_weight": 0.5,
+        "scout_coverage_weight": 0.01,
     },
 }
 
 
 def main():
-    root = Path("outputs") / time.strftime("policy_comparison_%Y%m%d_%H%M%S")
+    curriculum = parse_curriculum(SETTINGS["curriculum"])
+    steps = sum(stage.steps for stage in curriculum)
+    study = time.strftime("policy-comparison_%Y%m%d_%H%M%S")
+    root = run_directory(study, steps)  # Each run logs to outputs/logs/<budget>/<study>/.
     root.mkdir(parents=True)
     (root / "settings.json").write_text(json.dumps(SETTINGS, indent=2))
-    curriculum = parse_curriculum(SETTINGS["curriculum"])
     scenarios = list(dict.fromkeys(stage.scenario for stage in curriculum))
     env_config = {**SETTINGS["env_config"], "fire_stage": curriculum[0].fire_stage}
     print(f"RESULTS_DIRECTORY={root.resolve()}", flush=True)
@@ -55,20 +60,18 @@ def main():
     for seed in SETTINGS["training_seeds"]:
         for algorithm in SETTINGS["algorithms"]:
             name = f"{algorithm}_seed{seed}"
-            output = root / name
-            output.mkdir()
             print(f"START {name}", flush=True)
-            with (output / "console.log").open("w") as log, contextlib.redirect_stdout(log):
-                _, training = train(
-                    algorithm,
-                    curriculum=curriculum,
-                    output=output,
-                    rollout_steps=SETTINGS["rollout_steps"],
-                    seed=seed,
-                    eval_episodes=SETTINGS["eval_episodes"],
-                    eval_seed=SETTINGS["eval_seed"],
-                    **SETTINGS["env_config"],
-                )
+            _, training = train(
+                algorithm,
+                curriculum=curriculum,
+                output=run_directory(f"{study}/{name}", steps),
+                rollout_steps=SETTINGS["rollout_steps"],
+                seed=seed,
+                eval_episodes=SETTINGS["eval_episodes"],
+                eval_seed=SETTINGS["eval_seed"],
+                replay=SETTINGS["replay"],
+                **SETTINGS["env_config"],
+            )
             summary[name] = {
                 "seconds": training["seconds"],
                 "final": training["evaluations"][-1]["results"],

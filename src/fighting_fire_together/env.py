@@ -61,8 +61,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
     Agents ``0 .. scout_count-1`` are scouts; the rest are extinguishers. Rewards
     are per agent: every agent gets the shared task reward, scouts add the
-    scouting shaping terms, and extinguishers add the coverage shaping term.
+    scouting shaping terms, and extinguishers add the coverage shaping term:
+    the team's by default, or with ``agent_coverage`` each extinguisher's own
+    difference reward (its marginal effect on the coverage loss).
     ``info["task_reward"]`` is the unshaped outcome to compare runs on.
+
+    With ``share_positions`` (and communication on), extinguishers also
+    broadcast their positions; each one then observes, per scout report, how
+    many teammates are closer to the reported fire than itself.
     """
 
     def __init__(
@@ -88,7 +94,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         stale_after: int = 20,
         scout_coverage_weight: float = 0.0,
         random_spawn: bool = False,
-        observe_previous_move: bool = False,
+        agent_coverage: bool = False,
+        share_positions: bool = False,
         **upstream_options: Any,
     ) -> None:
         if scout_count < 1 or extinguisher_count < 1:
@@ -132,13 +139,13 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.stale_after = stale_after
         self.scout_coverage_weight = scout_coverage_weight
         self.random_spawn = random_spawn
-        self.observe_previous_move = observe_previous_move
-        # Move made on each agent's most recent movement turn (STILL before the first).
-        self._previous_moves = np.full(self.agent_count, STILL, dtype=np.int64)
+        self.agent_coverage = agent_coverage
+        self.share_positions = share_positions
         self.messages = np.zeros((scout_count, 3), dtype=np.int64)
         self.building_positions: set[tuple[int, int]] = set()
         self._lost_buildings = 0
         self._coverage_loss = 0.0
+        self._coverage_without = np.zeros(extinguisher_count)  # Loss without each one.
         self._scout_coverage_loss = 0.0
         # Scouts' shared memory in world coordinates [y, x]: when each cell was
         # last observed (-1 = never) and whether it was burning then.
@@ -189,14 +196,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 "memory": spaces.Box(0.0, 1.0, shape=(2 * interior * interior,), dtype=np.float32),
                 # The agent's own global (x, y), so it can act on coordinate messages.
                 "position": spaces.MultiDiscrete([size, size]),
-                # 1 for each move that stays inside the walls (see action_mask).
+                # 1 for each valid move: STILL, moves that stay inside the walls, and
+                # only STILL on steps where the agent cannot move (see action_mask).
                 "action_mask": spaces.MultiBinary(len(MOVE_OFFSETS) + 1),
             }
         )
-        if observe_previous_move:
-            # One-hot of the move made on the agent's last movement turn: the
-            # cheapest memory, enough to learn not to undo the previous step.
-            agent_observation["previous_move"] = spaces.MultiBinary(len(MOVE_OFFSETS) + 1)
+        if share_positions:
+            # Per scout report: how many other extinguishers are closer to it
+            # (0 = this agent is the closest; ties go to the lower agent id).
+            agent_observation["closer_teammates"] = spaces.MultiDiscrete(
+                np.full(scout_count, extinguisher_count)
+            )
         self.observation_space = spaces.Dict(
             {str(i): agent_observation for i in range(self.agent_count)}
         )
@@ -218,10 +228,16 @@ class FightingFireTogetherEnv(gym.Wrapper):
         """Valid movement actions: STILL, plus every move that does not hit a wall.
 
         Upstream turns a move into a wall into a silent no-op; a deterministic
-        policy can then repeat it forever, so policies never choose one.
+        policy can then repeat it forever, so policies never choose one. On steps
+        where the agent cannot move (extinguishers on odd steps) only STILL is
+        valid: the choice has no effect, so a learner must not be credited for it,
+        and the mask tells the agent which steps count.
         """
+        mask = np.zeros(len(MOVE_OFFSETS) + 1, dtype=np.int8)
+        mask[STILL] = 1
+        if agent_index not in self.moving_agents():
+            return mask
         x, y = self.agent_position(agent_index)
-        mask = np.ones(len(MOVE_OFFSETS) + 1, dtype=np.int8)
         for action, (dx, dy) in MOVE_OFFSETS.items():
             mask[action] = 1 <= x + dx <= self.size - 2 and 1 <= y + dy <= self.size - 2
         return mask
@@ -229,7 +245,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def set_fire_stage(self, stage: str, alpha: float | None = None) -> None:
         """Switch the ignition layout (and optionally spread rate) from the next reset.
 
-        Map size, buildings, spawn tiles, and reignition cooldown stay fixed, so
+        Map size, buildings, the spawn rule, and reignition cooldown stay fixed, so
         only the fire scenario changes between curriculum stages.
         """
         if stage not in FIRE_STAGES:
@@ -294,10 +310,62 @@ class FightingFireTogetherEnv(gym.Wrapper):
             known |= {(int(x), int(y)) for has_target, x, y in self.messages if has_target}
         return sorted(known)
 
+    def reward_groups(self) -> dict[str, list[int]]:
+        """Agents that always receive the same reward (one critic each in MAPPO)."""
+        scouts = list(range(self.scout_count))
+        extinguishers = list(range(self.scout_count, self.agent_count))
+        if self.agent_coverage:
+            return {"scouts": scouts, **{f"extinguisher_{i}": [i] for i in extinguishers}}
+        return {"scouts": scouts, "extinguishers": extinguishers}
+
     def coverage_loss(self) -> float:
-        """Extinguishers: burning tiles against each 3x3 suppression square."""
+        """Extinguishers: known fires (``coverage_targets``) against each 3x3 suppression square."""
         extinguishers = range(self.scout_count, self.agent_count)
         return self._coverage(extinguishers, self.coverage_targets(), reach=1)
+
+    def coverage_loss_without(self) -> np.ndarray:
+        """Coverage loss with each extinguisher removed (0 if it is the only one).
+
+        ``coverage_loss_without()[k] - coverage_loss()`` is the coverage that
+        extinguisher k alone provides: only targets it is closest to depend on its
+        position, so crediting it with that amount rewards exactly its own part.
+        With a single extinguisher its difference reward equals the team's.
+        """
+        extinguishers = list(range(self.scout_count, self.agent_count))
+        if len(extinguishers) == 1:
+            return np.zeros(1)
+        targets = self.coverage_targets()
+        return np.asarray(
+            [
+                self._coverage([j for j in extinguishers if j != i], targets, reach=1)
+                for i in extinguishers
+            ]
+        )
+
+    @staticmethod
+    def _moves_to_cover(agent: tuple[int, int], target: tuple[int, int], reach: int) -> int:
+        dx, dy = abs(target[0] - agent[0]), abs(target[1] - agent[1])
+        return max(0, dx - reach) + max(0, dy - reach)
+
+    def closer_teammates(self, agent_index: int) -> np.ndarray:
+        """Per scout report: extinguishers closer to the reported fire than this one.
+
+        Computed from the broadcast positions. Distance is moves until the fire is
+        inside the suppression square; ties go to the lower agent id, so every
+        report has exactly one extinguisher with 0. Zero where there is no report.
+        """
+        result = np.zeros(self.scout_count, dtype=np.int64)
+        others = [j for j in range(self.scout_count, self.agent_count) if j != agent_index]
+        for r, (has_target, x, y) in enumerate(self.messages):
+            if not has_target:
+                continue
+            target = (int(x), int(y))
+            mine = (self._moves_to_cover(self.agent_position(agent_index), target, 1), agent_index)
+            result[r] = sum(
+                (self._moves_to_cover(self.agent_position(j), target, 1), j) < mine
+                for j in others
+            )
+        return result
 
     def scout_coverage_loss(self) -> float:
         """Scouts: stale cells (see stale_after) against each scout's view."""
@@ -498,10 +566,12 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 "position": np.asarray((x, y), dtype=np.int64),
                 "action_mask": self.action_mask(i),
             }
-            if self.observe_previous_move:
-                result[str(i)]["previous_move"] = np.eye(len(MOVE_OFFSETS) + 1, dtype=np.int8)[
-                    self._previous_moves[i]
-                ]
+            if self.share_positions:
+                result[str(i)]["closer_teammates"] = (
+                    self.closer_teammates(i)
+                    if self.communication_enabled and not is_scout
+                    else np.zeros(self.scout_count, dtype=np.int64)
+                )
         return result
 
     def _metrics(self, states: np.ndarray) -> dict[str, Any]:
@@ -522,7 +592,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
         for i in range(self.scout_count):
             self.upstream.agents[i].color = "white"
         self.messages.fill(0)
-        self._previous_moves.fill(STILL)
         self._place_buildings()
         if self.random_spawn:
             self._spawn_agents()
@@ -531,6 +600,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         states = self.tree_states()
         self._healthy = int((states == HEALTHY).sum())
         self._coverage_loss = self.coverage_loss()
+        if self.agent_coverage:
+            self._coverage_without = self.coverage_loss_without()
         self._last_seen.fill(-1)
         self._known_fire.fill(False)
         self._update_memory(states)  # The initial sighting is free: no reward at reset.
@@ -553,9 +624,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         # Extinguishers move every other step; scouts can move at every step.
         movers = self.moving_agents()
         for i in range(self.agent_count):
-            if i in movers:
-                self._previous_moves[i] = int(moves[str(i)])
-            else:
+            if i not in movers:
                 moves[str(i)] = STILL
 
         old_lost = self._lost_buildings
@@ -603,6 +672,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
         coverage_shaping = self.coverage_weight * (
             old_coverage - self.shaping_gamma * self._coverage_loss
         )
+        # Difference rewards: the team term minus what it would have been without
+        # extinguisher k. Still potential-based, with phi_k = L_without_k - L.
+        extinguisher_shaping = np.full(self.extinguisher_count, coverage_shaping)
+        if self.agent_coverage:
+            old_without = self._coverage_without
+            self._coverage_without = (
+                np.zeros(self.extinguisher_count) if ended else self.coverage_loss_without()
+            )
+            extinguisher_shaping -= self.coverage_weight * (
+                old_without - self.shaping_gamma * self._coverage_without
+            )
         explored, spotted = self._update_memory(states)
         old_scout_coverage = self._scout_coverage_loss
         self._scout_coverage_loss = 0.0 if ended else self.scout_coverage_loss()
@@ -614,7 +694,12 @@ class FightingFireTogetherEnv(gym.Wrapper):
         )
         rewards = {
             str(i): float(
-                task_reward + (scout_shaping if i < self.scout_count else coverage_shaping)
+                task_reward
+                + (
+                    scout_shaping
+                    if i < self.scout_count
+                    else extinguisher_shaping[i - self.scout_count]
+                )
             )
             for i in range(self.agent_count)
         }

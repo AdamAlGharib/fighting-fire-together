@@ -1,7 +1,9 @@
 """Policies that pick movement for every agent: ``moves(env, observations) -> {key: action}``.
 
 Message actions are not chosen here; ``env.joint_action`` adds the hand-coded
-scout reports. Every policy respects each agent's ``action_mask``.
+scout reports. Learned and random policies choose only moves the ``action_mask``
+allows; the oracle never walks into a wall, and the environment turns any move
+on a wait step into STILL.
 """
 
 from __future__ import annotations
@@ -15,31 +17,19 @@ from .ppo import PPOLearner, encode_observations
 
 
 class Policy(Protocol):
-    def reset(self) -> None:
-        """Called at the start of every episode."""
-
     def moves(self, env: FightingFireTogetherEnv, observations: dict[str, Any]) -> dict: ...
-
-
-class MemorylessPolicy:
-    def reset(self) -> None:
-        pass
 
 
 class LearnedPolicy:
     """Trained actors on their local observations.
 
     ``deterministic`` takes each actor's most likely action (the usual evaluation);
-    otherwise actions are sampled as in training. Recurrent memory is cleared at
-    every episode start.
+    otherwise actions are sampled as in training.
     """
 
     def __init__(self, learner: PPOLearner, deterministic: bool = True) -> None:
         self.learner = learner
         self.deterministic = deterministic
-
-    def reset(self) -> None:
-        self.learner.reset_memory()
 
     def moves(self, env, observations):
         states = encode_observations(env, observations)
@@ -47,7 +37,7 @@ class LearnedPolicy:
         return {key: int(action) for key, action in actions.items()}
 
 
-class RandomPolicy(MemorylessPolicy):
+class RandomPolicy:
     """Uniform over each agent's valid moves (seeded through ``env.action_space.seed``)."""
 
     def moves(self, env, observations):
@@ -58,7 +48,7 @@ class RandomPolicy(MemorylessPolicy):
         }
 
 
-class OraclePolicy(MemorylessPolicy):
+class OraclePolicy:
     """Privileged best-response reference, not a baseline: it reads the true state.
 
     Every extinguisher sees the whole fire and heads for its own nearest burning

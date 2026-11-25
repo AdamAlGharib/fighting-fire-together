@@ -46,8 +46,13 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `training.py` | Training loop, checkpoints, algorithm registry |
 | `video.py` | `GifRecorder`: renders evaluation episodes to GIFs |
 | `report.py` | Markdown evaluation table and training-curve figure from `training.json` |
+| `paths.py` | Output layout: `outputs/runs/<budget>/<run>/` and matching `outputs/logs/` |
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
-| `scripts/run_policy_comparison.py` | Full IPPO/MAPPO comparison | The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
+| `scripts/run_policy_comparison.py` | Full IPPO/MAPPO comparison |
+| `scripts/run_jitter_study.py` | Coverage weight and extinguisher coordination study (report notes 4.8) |
+| `scripts/diagnose_extinguishers.py` | Why extinguishers move back and forth; who answers a report |
+
+The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
 
 ## Planned comparisons
 
@@ -94,28 +99,30 @@ Actor input: the local map, visible buildings, received coordinate messages, the
 
 ```bash
 # Curriculum: stage[@alpha]:steps; evaluated at the end of every stage.
+# Current best settings (report notes 4.8); saved to outputs/runs/100k/mappo_seed7/.
 python -m fighting_fire_together train --algorithm mappo \
-    --curriculum 1@0.03:20000,2@0.05:20000,3@0.06:20000,random@0.08:40000 \
-    --coverage-weight 0.1 --explore-weight 0.02 --spot-weight 0.5 --output outputs/mappo
+    --curriculum 1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000 \
+    --coverage-weight 0.5 --explore-weight 0.02 --spot-weight 0.5 --scout-coverage-weight 0.01 \
+    --random-spawn --replay 0.3 --eval-episodes 20 --seed 7
 
 # Single scenario, no curriculum.
 python -m fighting_fire_together train --algorithm ippo --fire-stage 1 --alpha 0.03 --steps 20000
 
 # Evaluate a checkpoint on its curriculum scenarios (or pick with --scenarios 2@0.05,random).
-python -m fighting_fire_together evaluate --checkpoint outputs/mappo/model.pt
+python -m fighting_fire_together evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt
 # Random movement and the oracle in the checkpoint's environment, same seeds.
-python -m fighting_fire_together evaluate --checkpoint outputs/mappo/model.pt --policy random
-python -m fighting_fire_together evaluate --checkpoint outputs/mappo/model.pt --policy oracle
+python -m fighting_fire_together evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --policy random
+python -m fighting_fire_together evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --policy oracle
 # Watch one episode.
-python -m fighting_fire_together evaluate --checkpoint outputs/mappo/model.pt --scenarios 1@0.03 --episodes 1 --human
+python -m fighting_fire_together evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --scenarios 1@0.03 --episodes 1 --human
 
 # No-communication comparison with the same roles.
 python -m fighting_fire_together train --algorithm ippo --curriculum 1@0.03:20000,random@0.08:20000 --no-communication
 ```
 
-To share a finished run, `python -m fighting_fire_together report outputs/mappo` prints every evaluation as a Markdown table (paste it into GitHub, Discord, or the report) and saves `training.png` in the run directory: task reward per training episode with a moving mean (`--window`), and the contained fraction on the evaluation suite, with dashed lines at curriculum stage changes. `--no-plot` prints the table only.
+To share a finished run, `python -m fighting_fire_together report outputs/runs/100k/mappo_seed7` prints every evaluation as a Markdown table (paste it into GitHub, Discord, or the report) and saves `training.png` in the run directory: task reward per training episode with a moving mean (`--window`), and the contained fraction on the evaluation suite, with dashed lines at curriculum stage changes. `--no-plot` prints the table only.
 
-`evaluate` prints a per-scenario summary (`--details` adds every episode), including the back-and-forth rate per role: the share of movement turns on which an agent returns to the tile it left on its previous movement turn. `scripts/run_memory_study.py` compares feed-forward, previous-move, and recurrent actors on the same settings and seeds. Add `--video DIR` to save every evaluated episode as a GIF (`<scenario>_seed<seed>.gif`) showing forest state, buildings, scouts and extinguishers with their view areas, and the fire coordinates scouts reported, e.g. `evaluate --checkpoint outputs/mappo/model.pt --scenarios 2@0.05 --episodes 3 --video outputs/videos`. Without `--checkpoint`, the environment options (`--alpha`, `--extinguishers`, ...) define the environment. Team composition and views are flags too: `--scouts`, `--extinguishers`, `--scout-view-radius`, `--extinguisher-view-radius`. `--random-spawn` starts agents on distinct random tiles each episode (never on a building, fire, or fixed ignition tile) instead of the top row. Every agent observes an `action_mask`; the actor never chooses a move into a wall, so a deterministic policy cannot get stuck pushing against one. Two memory options for the actors: `--previous-move` adds a one-hot of the move each agent made on its last movement turn to its observation, and `train --recurrent` uses GRU actors trained on `--chunk-length` (default 16) step sequences; the recurrent update needs `--rollout-steps` and the total budget to be multiples of the chunk length.
+`evaluate` prints a per-scenario summary (`--details` adds every episode), including the back-and-forth rate per role: the share of movement turns on which an agent returns to the tile it left on its previous movement turn. `scripts/diagnose_extinguishers.py RUN` breaks extinguisher back-and-forth down by what the agent knew (fire in view, scout report only, nothing), and checks whether the closest extinguisher is the one that answers a report; `scripts/run_jitter_study.py` reruns the study in report notes 4.8. Add `--video DIR` to save every evaluated episode as a GIF (`<scenario>_seed<seed>.gif`) showing forest state, buildings, scouts and extinguishers with their view areas, and the fire coordinates scouts reported, e.g. `evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --scenarios 2@0.05 --episodes 3 --video outputs/runs/100k/mappo_seed7/videos`. Without `--checkpoint`, the environment options (`--alpha`, `--extinguishers`, ...) define the environment. Team composition and views are flags too: `--scouts`, `--extinguishers`, `--scout-view-radius`, `--extinguisher-view-radius`. `--random-spawn` starts agents on distinct random tiles each episode (never on a building, fire, or fixed ignition tile) instead of the top row. Every agent observes an `action_mask`; the actor never chooses a move into a wall, so a deterministic policy cannot get stuck pushing against one. On steps where an agent cannot move (extinguishers move every other step) the mask allows only STILL, so those choices carry no training signal and the agent can see which steps count. `--share-positions` lets extinguishers broadcast their positions: each observes, per scout report, how many teammates are closer to the reported fire (0 = it is the closest). `--agent-coverage` gives each extinguisher its own difference coverage reward (the coverage it alone provides) instead of the team's; MAPPO then uses one centralized critic per extinguisher.
 
 Training writes `model.pt` (actor, critic, and value-normalization weights plus the environment, curriculum, and PPO settings) and `training.json` (episodes with their scenario, per-update losses, and every evaluation). Checkpoints from before the shared `ppo.py` module cannot be loaded. On a laptop CPU, 10k steps take about 3 minutes for MAPPO and 4 for IPPO, including evaluation.
 
@@ -143,6 +150,17 @@ Suggested starting weights (per episode, they add roughly 15-60 for scouts and u
 python scripts/run_policy_comparison.py
 ```
 
-Trains IPPO and MAPPO on training seeds 7, 8, and 9 with the curriculum `1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000`, 2 scouts and 3 extinguishers, hand-coded communication, and the suggested shaping weights; it scores random movement and the oracle on the same suite as reference points. Settings live in `SETTINGS` at the top of the script; expect roughly 4 hours on a laptop CPU.
+Trains IPPO and MAPPO on training seeds 7, 8, and 9 with the curriculum `1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000`, 2 scouts and 3 extinguishers, hand-coded communication, and the current best settings (random spawn, replay 0.3, coverage weight 0.5); it scores random movement and the oracle on the same suite as reference points. Settings live in `SETTINGS` at the top of the script; expect roughly 4 hours on a laptop CPU.
 
-Results are saved under `outputs/policy_comparison_<timestamp>/`: `settings.json`, `summary.json` (random and oracle references plus each run's final evaluation), and per run `<algorithm>_seed<seed>/` with `console.log`, `model.pt`, and `training.json`.
+Results are saved under `outputs/runs/100k/policy-comparison_<timestamp>/`: `settings.json`, `summary.json` (random and oracle references plus each run's final evaluation), and per run `<algorithm>_seed<seed>/` with `model.pt` and `training.json`; each run's console log is in `outputs/logs/100k/policy-comparison_<timestamp>/`.
+
+## Output layout
+
+```
+outputs/
+  runs/<budget>/<run>/          model.pt, training.json, training.png, videos, diagnostics
+  runs/<budget>/<study>/<run>/  runs that belong to one study, plus the study's summary
+  logs/<budget>/<run>.log       console output of the matching run (same sub-path)
+```
+
+`<budget>` is the total training steps (`10k`, `40k`, `100k`). `train` without `--output` writes to `outputs/runs/<budget>/<algorithm>_seed<seed>/`; a run saved anywhere else logs to `train.log` inside its folder. The layout is defined in `src/fighting_fire_together/paths.py`. `outputs/` is not committed.

@@ -97,3 +97,37 @@ def test_shaping_is_weighted_potential_difference():
 def test_negative_coverage_weight_is_rejected():
     with pytest.raises(ValueError):
         FightingFireTogetherEnv(coverage_weight=-1.0)
+
+
+def test_agent_coverage_credits_only_the_extinguisher_that_closes_in():
+    from fighting_fire_together.env import WEST
+
+    weight, gamma = 0.5, 0.9
+    env = make_env(coverage_weight=weight, shaping_gamma=gamma, agent_coverage=True)
+    try:
+        env.reset(seed=0)
+        env.coverage_targets = lambda: [(5, 5)]
+        place_extinguishers(env, [(8, 5), (1, 1), (1, 9)])  # 2, 6 and 6 moves away.
+        env._coverage_loss = env.coverage_loss()
+        env._coverage_without = env.coverage_loss_without()
+        action = still_action(env)
+        action["moves"][str(env.scout_count)] = WEST  # Only the closest one moves in.
+        _, rewards, _, _, infos = env.step(action)
+        task = infos["0"]["task_reward"]
+        shaping = [rewards[str(i)] - task for i in range(env.scout_count, env.agent_count)]
+        # Its own coverage (loss without it minus loss with it) grows from 6-2 to 6-1.
+        assert shaping[0] == pytest.approx(weight * (gamma * 5 - 4))
+        assert shaping[1:] == pytest.approx([0.0, 0.0])  # Not closest: no credit either way.
+        groups = env.reward_groups()
+        assert groups["scouts"] == list(range(env.scout_count))
+        assert len(groups) == 1 + env.extinguisher_count
+    finally:
+        env.close()
+
+
+def test_team_coverage_keeps_one_reward_per_role():
+    env = make_env(coverage_weight=0.5)
+    try:
+        assert set(env.reward_groups()) == {"scouts", "extinguishers"}
+    finally:
+        env.close()

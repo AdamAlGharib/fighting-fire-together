@@ -116,7 +116,6 @@ def run_episodes(
             seed_everything(episode_seed)
             observations, info = env.reset(seed=episode_seed)
             env.action_space.seed(episode_seed)
-            policy.reset()
             label = scenario_label(fire_stage, alpha)
             if recorder:
                 recorder.begin(env, label, episode_seed)

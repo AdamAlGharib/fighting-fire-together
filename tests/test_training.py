@@ -8,7 +8,6 @@ from fighting_fire_together.curriculum import Stage, parse_curriculum, parse_sce
 from fighting_fire_together.env import FightingFireTogetherEnv
 from fighting_fire_together.evaluation import run_episodes, summarize
 from fighting_fire_together.policies import LearnedPolicy, OraclePolicy, RandomPolicy
-from fighting_fire_together.ppo import PPOConfig
 from fighting_fire_together.training import load_checkpoint, train
 
 SMALL_ENV = {"size": 9, "max_steps": 20}
@@ -144,46 +143,44 @@ def test_replay_mixes_earlier_stages_into_later_ones(tmp_path, replay):
 
 
 
-@pytest.mark.parametrize(
-    ("ppo", "env_options"),
-    [
-        (PPOConfig(recurrent=True, chunk_length=4), {}),
-        (PPOConfig(), {"observe_previous_move": True}),
-    ],
-    ids=["recurrent", "previous_move"],
-)
-def test_memory_variants_train_save_and_evaluate(tmp_path, ppo, env_options):
-    _, log = train(
-        "mappo", curriculum=[Stage("1", 0.03, 48)], output=tmp_path, rollout_steps=16,
-        ppo=ppo, eval_episodes=1, **SMALL_ENV, **env_options,
+def test_checkpoints_from_before_memory_removal_still_load(tmp_path):
+    train("mappo", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, rollout_steps=16,
+          eval_episodes=1, **SMALL_ENV)
+    saved = torch.load(tmp_path / "model.pt", weights_only=True)
+    saved["ppo"].update(recurrent=False, chunk_length=16)
+    saved["env_config"]["observe_previous_move"] = False
+    torch.save(saved, tmp_path / "old.pt")
+    load_checkpoint(tmp_path / "old.pt")
+    saved["ppo"]["recurrent"] = True
+    torch.save(saved, tmp_path / "recurrent.pt")
+    with pytest.raises(ValueError, match="memory option"):
+        load_checkpoint(tmp_path / "recurrent.pt")
+
+
+def test_agent_coverage_gives_each_extinguisher_a_centralized_critic(tmp_path):
+    options = {"coverage_weight": 0.1, "agent_coverage": True, "share_positions": True}
+    train(
+        "mappo",
+        curriculum=[Stage("1", 0.03, 32)],
+        output=tmp_path,
+        rollout_steps=16,
+        eval_episodes=1,
+        **SMALL_ENV,
+        **options,
     )
-    assert log["steps"] == 48 and log["ppo"]["recurrent"] == ppo.recurrent
     learner, saved = load_checkpoint(tmp_path / "model.pt")
-    assert learner.config.recurrent == ppo.recurrent
-    records = run_episodes(LearnedPolicy(learner), saved["env_config"], ("1", 0.03),
-                           episodes=2, seed=0)
-    assert {"scout_backtrack", "extinguisher_backtrack"} <= set(records[0])
+    assert set(learner.critics) == {"scouts", "extinguisher_2", "extinguisher_3", "extinguisher_4"}
+    assert learner.groups["extinguisher_3"] == ["3"]
+    run_episodes(LearnedPolicy(learner), saved["env_config"], ("1", 0.03), episodes=1, seed=0)
 
 
-def test_recurrent_training_rejects_budgets_that_do_not_fill_chunks(tmp_path):
-    with pytest.raises(ValueError, match="chunk_length"):
-        train("mappo", curriculum=[Stage("1", None, 40)], output=tmp_path, rollout_steps=16,
-              ppo=PPOConfig(recurrent=True, chunk_length=16), **SMALL_ENV)
+def test_runs_log_under_outputs_logs_or_inside_the_run_folder(tmp_path):
+    from fighting_fire_together.paths import LOGS, budget_label, log_file, run_directory
 
-
-def test_recurrent_memory_carries_over_steps_and_resets_per_episode():
-    env = FightingFireTogetherEnv(fire_stage="1", **SMALL_ENV)
-    try:
-        observations, _ = env.reset(seed=0)
-        from fighting_fire_together.ippo import IPPO
-        from fighting_fire_together.ppo import encode_observations
-
-        states = encode_observations(env, observations)
-        learner = IPPO(env, states, PPOConfig(recurrent=True))
-        assert all(not m.any() for m in learner.memory.values())
-        learner.act(states)
-        assert all(m.abs().sum() > 0 for m in learner.memory.values())
-        LearnedPolicy(learner).reset()
-        assert all(not m.any() for m in learner.memory.values())
-    finally:
-        env.close()
+    assert budget_label(100000) == "100k" and budget_label(500) == "500"
+    run = run_directory("study/coord_cw0.5_seed7", 100000)
+    assert run.as_posix() == "outputs/runs/100k/study/coord_cw0.5_seed7"
+    assert log_file(run) == LOGS / "100k" / "study" / "coord_cw0.5_seed7.log"
+    train("mappo", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, rollout_steps=16,
+          eval_episodes=1, **SMALL_ENV)
+    assert "MAPPO: 32/32 steps" in (tmp_path / "train.log").read_text()

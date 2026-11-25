@@ -1,4 +1,4 @@
-"""Command line: ``python -m fighting_fire_together {train,evaluate} ...``."""
+"""Command line: ``python -m fighting_fire_together {train,evaluate,report} ...``."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 from .curriculum import Stage, parse_curriculum, parse_scenario
 from .env import FIRE_STAGES
 from .evaluation import run_episodes, summarize
+from .paths import run_directory
 from .policies import LearnedPolicy, OraclePolicy, RandomPolicy
-from .ppo import PPOConfig
 from .training import ALGORITHMS, load_checkpoint, train
 
 
@@ -28,7 +28,9 @@ def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
     env.add_argument("--no-communication", action="store_true")
     env.add_argument("--random-spawn", action="store_true", help="Random start tiles per episode")
     env.add_argument(
-        "--previous-move", action="store_true", help="Agents observe their last move (cheap memory)"
+        "--share-positions",
+        action="store_true",
+        help="Extinguishers broadcast positions; each sees how many teammates are closer per report",
     )
     shaping = parser.add_argument_group("reward shaping (0 disables a term)")
     shaping.add_argument("--coverage-weight", type=float, default=0.0, help="Extinguishers")
@@ -37,6 +39,11 @@ def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
     shaping.add_argument("--stale-after", type=int, default=20, help="Steps until a cell is stale")
     shaping.add_argument(
         "--scout-coverage-weight", type=float, default=0.0, help="Scouts: coverage of stale cells"
+    )
+    shaping.add_argument(
+        "--agent-coverage",
+        action="store_true",
+        help="Extinguishers: each gets its own difference coverage reward instead of the team's",
     )
 
 
@@ -56,7 +63,8 @@ def environment_config(args: argparse.Namespace) -> dict:
         "stale_after": args.stale_after,
         "scout_coverage_weight": args.scout_coverage_weight,
         "random_spawn": args.random_spawn,
-        "observe_previous_move": args.previous_move,
+        "agent_coverage": args.agent_coverage,
+        "share_positions": args.share_positions,
     }
     if args.alpha is not None:
         config["alpha"] = args.alpha
@@ -72,14 +80,14 @@ def run_train(args: argparse.Namespace) -> None:
     train(
         args.algorithm,
         curriculum=curriculum,
-        output=args.output or f"outputs/{args.algorithm}",
+        output=args.output
+        or run_directory(f"{args.algorithm}_seed{args.seed}", sum(s.steps for s in curriculum)),
         rollout_steps=args.rollout_steps,
         seed=args.seed,
         eval_episodes=args.eval_episodes,
         eval_seed=args.eval_seed,
         eval_every=args.eval_every,
         replay=args.replay,
-        ppo=PPOConfig(recurrent=args.recurrent, chunk_length=args.chunk_length),
         **environment_config(args),
     )
 
@@ -151,19 +159,15 @@ def main(argv: list[str] | None = None) -> None:
     train_parser.add_argument("--steps", type=int, default=10000, help="Budget without curriculum")
     train_parser.add_argument("--rollout-steps", type=int, default=256)
     train_parser.add_argument("--seed", type=int, default=7)
-    train_parser.add_argument("--output", help="Default: outputs/<algorithm>")
+    train_parser.add_argument(
+        "--output", help="Default: outputs/runs/<budget>/<algorithm>_seed<seed> (see paths.py)"
+    )
     train_parser.add_argument("--eval-episodes", type=int, default=20, help="Per scenario")
     train_parser.add_argument("--eval-seed", type=int, default=10000)
     train_parser.add_argument("--eval-every", type=int, help="Also evaluate every N steps")
     train_parser.add_argument(
         "--replay", type=float, default=0.0,
         help="Fraction of later-stage episodes that replay an earlier stage, e.g. 0.3",
-    )
-    train_parser.add_argument(
-        "--recurrent", action="store_true", help="GRU actors trained on step sequences"
-    )
-    train_parser.add_argument(
-        "--chunk-length", type=int, default=16, help="Sequence length for recurrent updates"
     )
     add_environment_arguments(train_parser)
     train_parser.set_defaults(handler=run_train)

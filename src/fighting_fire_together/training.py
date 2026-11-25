@@ -14,6 +14,7 @@ from . import ippo, mappo  # noqa: F401 - registers the algorithms
 from .curriculum import Stage, scenario_label
 from .env import FightingFireTogetherEnv
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
+from .paths import log_file
 from .policies import LearnedPolicy
 from .ppo import PPOConfig, PPOLearner, encode_observations
 
@@ -37,6 +38,8 @@ def train(
 ) -> tuple[PPOLearner, dict]:
     """Train ``algorithm`` through ``curriculum``, then save ``model.pt`` and ``training.json``.
 
+    Progress goes to the console and to the run's log file (``paths.log_file``).
+
     Stages switch at the first episode reset after a stage's step budget is spent.
     With ``replay`` > 0, that fraction of episodes after the first stage replays a
     uniformly chosen earlier stage, so later stages do not erase earlier skills.
@@ -57,15 +60,21 @@ def train(
         raise ValueError("a multi-stage curriculum needs explicit fire stages")
     boundaries = np.cumsum([stage.steps for stage in curriculum]).tolist()
     total_steps = boundaries[-1]
-    if ppo.recurrent and (rollout_steps % ppo.chunk_length or total_steps % ppo.chunk_length):
-        raise ValueError(
-            f"recurrent training needs rollout_steps and the total step budget to be "
-            f"multiples of chunk_length ({ppo.chunk_length})"
-        )
     scenarios = list(dict.fromkeys(stage.scenario for stage in curriculum))
     env_config = {**env_config, "fire_stage": curriculum[0].fire_stage}
     if curriculum[0].alpha is not None:
         env_config["alpha"] = curriculum[0].alpha
+
+    path = Path(output)
+    path.mkdir(parents=True, exist_ok=True)
+    log_path = log_file(path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("")
+
+    def report(line: str) -> None:
+        print(line, flush=True)
+        with log_path.open("a") as log_stream:
+            log_stream.write(line + "\n")
 
     seed_everything(seed)
     torch.set_num_threads(1)
@@ -86,7 +95,6 @@ def train(
         while step < total_steps:
             rollout = []
             for _ in range(min(rollout_steps, total_steps - step)):
-                memory = learner.memory  # Before acting: updates replay from here.
                 actions, log_probs = learner.act(states)
                 values = learner.values(states)
                 action = env.joint_action({key: int(a) for key, a in actions.items()})
@@ -98,7 +106,6 @@ def train(
                         "states": states,
                         "actions": actions,
                         "log_probs": log_probs,
-                        "memory": memory,
                         "values": values,
                         # Terminal next-states still get a value; GAE masks it out.
                         "next_values": learner.values(next_states),
@@ -130,14 +137,12 @@ def train(
                     # Unseeded reset: one Gym RNG stream per run, never the eval seeds.
                     observations, _ = env.reset()
                     states = encode_observations(env, observations)
-                    learner.reset_memory()
 
             label = curriculum[stage_index].label
             updates.append({"step": step, "scenario": label, **learner.update(rollout)})
-            print(
+            report(
                 f"{algorithm.upper()}: {step}/{total_steps} steps, stage {label}, "
-                f"{len(episodes)} episodes",
-                flush=True,
+                f"{len(episodes)} episodes"
             )
             due = bool(pending_evals and step >= pending_evals[0])
             while pending_evals and step >= pending_evals[0]:
@@ -148,7 +153,7 @@ def train(
             if due:
                 results = evaluation_suite(policy, env_config, scenarios, eval_episodes, eval_seed)
                 evaluations.append({"step": step, "results": results})
-                print(f"  eval @ {step}: {json.dumps(results)}", flush=True)
+                report(f"  eval @ {step}: {json.dumps(results)}")
 
         metadata = {
             "algorithm": algorithm,
@@ -162,8 +167,6 @@ def train(
             "replay": replay,
             "evaluation": {"episodes": eval_episodes, "seed": eval_seed},
         }
-        path = Path(output)
-        path.mkdir(parents=True, exist_ok=True)
         torch.save({**metadata, **learner.state_dict()}, path / "model.pt")
         log = {
             **metadata,
@@ -181,6 +184,13 @@ def train(
 def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner, dict]:
     """Rebuild the learner a checkpoint was trained with; returns (learner, saved metadata)."""
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    # Checkpoints saved before the memory options were removed still record them;
+    # they load only if those options were off.
+    if saved["ppo"].pop("recurrent", False) or saved["env_config"].pop(
+        "observe_previous_move", False
+    ):
+        raise ValueError(f"{checkpoint} uses a memory option that is no longer supported")
+    saved["ppo"].pop("chunk_length", None)
     learner_cls = ALGORITHMS[saved["algorithm"]]
     env = FightingFireTogetherEnv(**saved["env_config"])
     try:

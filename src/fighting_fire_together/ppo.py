@@ -2,7 +2,8 @@
 
 The two algorithms differ in exactly one place: what each critic sees. IPPO
 gives every agent its own critic on its own local observation; MAPPO gives each
-role one centralized critic on all agents' observations. Networks, GAE, the
+group of agents that shares a reward (by default, each role) one centralized
+critic on all agents' observations. Networks, GAE, the
 clipped actor objective, and value normalization live here, so an IPPO/MAPPO
 comparison isolates that one change. Subclasses implement ``critic_groups`` and
 ``critic_input``.
@@ -32,13 +33,12 @@ class PPOConfig:
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
     hidden_size: int = 64
-    # Recurrent actors (GRU) are trained on consecutive chunks of this many steps.
-    recurrent: bool = False
-    chunk_length: int = 16
 
 
 def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dict:
-    """Flatten each agent's observation into one float vector (coordinates scaled to [0, 1]).
+    """Flatten each agent's observation into one float vector.
+
+    Positions are scaled to [0, 1] and report offsets to [-1, 1].
 
     Each received report becomes [has_target, dx, dy]: the fire's offset from the
     receiving agent. That is the same information as the global coordinates plus
@@ -61,8 +61,10 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
                     np.concatenate([has_target, offsets], axis=1).ravel(),
                     obs["memory"],
                     position / scale,
-                    # Optional one-hot of the last move (env option observe_previous_move).
-                    obs.get("previous_move", np.zeros(0)).astype(np.float32),
+                    # Optional, per report: teammates closer to it (env option
+                    # share_positions), scaled so 1 = every other extinguisher.
+                    obs.get("closer_teammates", np.zeros(0)).astype(np.float32)
+                    / max(1, env.extinguisher_count - 1),
                     obs["action_mask"].astype(np.float32),
                 ]
             ).astype(np.float32)
@@ -81,45 +83,21 @@ def mlp(input_size: int, output_size: int, hidden_size: int) -> nn.Sequential:
 
 
 class Actor(nn.Module):
-    """Decentralized movement policy: (local observation, memory) -> action distribution.
-
-    Feed-forward actors ignore and return the memory unchanged; recurrent actors
-    pass the observation through a GRU cell, so earlier steps (e.g. a report the
-    scout stopped sending) can still shape the current action.
+    """Decentralized movement policy: local observation -> action distribution.
 
     The last ``action_count`` inputs are the action mask (see encode_observations);
     masked actions get zero probability, so they are never sampled or chosen.
     """
 
-    def __init__(
-        self, observation_size: int, action_count: int, hidden_size: int, recurrent: bool = False
-    ):
+    def __init__(self, observation_size: int, action_count: int, hidden_size: int):
         super().__init__()
         self.action_count = action_count
-        self.hidden_size = hidden_size
-        self.recurrent = recurrent
-        if recurrent:
-            self.encoder = nn.Sequential(nn.Linear(observation_size, hidden_size), nn.Tanh())
-            self.memory = nn.GRUCell(hidden_size, hidden_size)
-            self.head = nn.Linear(hidden_size, action_count)
-        else:
-            self.network = mlp(observation_size, action_count, hidden_size)
+        self.network = mlp(observation_size, action_count, hidden_size)
 
-    def initial_memory(self) -> torch.Tensor:
-        return torch.zeros(self.hidden_size)
-
-    def forward(
-        self, observation: torch.Tensor, memory: torch.Tensor | None = None
-    ) -> tuple[Categorical, torch.Tensor]:
-        if memory is None:
-            memory = torch.zeros(*observation.shape[:-1], self.hidden_size)
-        if self.recurrent:
-            memory = self.memory(self.encoder(observation), memory)
-            logits = self.head(memory)
-        else:
-            logits = self.network(observation)
+    def forward(self, observation: torch.Tensor) -> Categorical:
+        logits = self.network(observation)
         valid = observation[..., -self.action_count :] > 0.5
-        return Categorical(logits=logits.masked_fill(~valid, -1e9)), memory
+        return Categorical(logits=logits.masked_fill(~valid, -1e9))
 
 
 class Critic(nn.Module):
@@ -197,10 +175,13 @@ class PPOLearner:
         self.extinguisher_keys = [k for k in self.agent_keys if int(k) >= env.scout_count]
         hidden = config.hidden_size
         self.actors = {
-            key: Actor(len(states[key]), env.action_space["moves"][key].n, hidden, config.recurrent)
+            key: Actor(len(states[key]), env.action_space["moves"][key].n, hidden)
             for key in self.agent_keys
         }
-        self.reset_memory()
+        # Agents that always share a reward; see FightingFireTogetherEnv.reward_groups.
+        self.reward_groups = {
+            name: [str(i) for i in agents] for name, agents in env.reward_groups().items()
+        }
         self.groups = self.critic_groups()
         # Each agent's advantage comes from the critic that scores it.
         self.critic_of = {key: name for name, keys in self.groups.items() for key in keys}
@@ -238,24 +219,15 @@ class PPOLearner:
             result[name] = torch.tensor(rewards[keys[0]], dtype=torch.float32)
         return result
 
-    def reset_memory(self) -> None:
-        """Clear every actor's recurrent memory (call at the start of each episode)."""
-        self.memory = {key: actor.initial_memory() for key, actor in self.actors.items()}
-
     @torch.no_grad()
     def act(self, states: dict, deterministic: bool = False):
-        """Pick one action per agent and advance each actor's memory.
-
-        ``self.memory`` holds the memory *before* this call until it returns; the
-        training loop stores that value so updates can replay the same sequence.
-        """
-        actions, log_probs, memory = {}, {}, {}
+        """Pick one action per agent (most likely if ``deterministic``, else sampled)."""
+        actions, log_probs = {}, {}
         for key, actor in self.actors.items():
-            distribution, memory[key] = actor(states[key], self.memory[key])
+            distribution = actor(states[key])
             action = distribution.probs.argmax() if deterministic else distribution.sample()
             actions[key] = action
             log_probs[key] = distribution.log_prob(action)
-        self.memory = memory
         return actions, log_probs
 
     @torch.no_grad()
@@ -277,7 +249,6 @@ class PPOLearner:
         states = {k: stack(lambda t, k=k: t["states"][k]) for k in self.agent_keys}
         actions = {k: stack(lambda t, k=k: t["actions"][k]) for k in self.agent_keys}
         old_log_probs = {k: stack(lambda t, k=k: t["log_probs"][k]) for k in self.agent_keys}
-        memories = {k: stack(lambda t, k=k: t["memory"][k]) for k in self.agent_keys}
 
         critic_inputs, targets, advantages = {}, {}, {}
         for name in self.critics:
@@ -297,38 +268,19 @@ class PPOLearner:
                 unbiased=False
             ).clamp_min(1e-8)
 
-        # Minibatches are made of consecutive chunks of steps. Feed-forward actors
-        # use one-step chunks (plain shuffled steps); recurrent actors replay each
-        # chunk from the memory stored at its first step, resetting it wherever an
-        # episode ended inside the chunk.
-        length = c.chunk_length if c.recurrent else 1
-        if len(rollout) % length:
-            raise ValueError(f"rollout length {len(rollout)} is not a multiple of {length}")
-        chunks = torch.arange(len(rollout)).reshape(-1, length)
-        chunks_per_batch = max(1, c.minibatch_size // length)
-
         actor_stats = {key: [] for key in self.actors}
         critic_stats = {name: [] for name in self.critics}
         for _ in range(c.epochs):
-            for batch in torch.randperm(len(chunks)).split(chunks_per_batch):
-                steps = chunks[batch]  # [chunks, length]
-                indices = steps.reshape(-1)
+            for indices in torch.randperm(len(rollout)).split(c.minibatch_size):
                 for key, actor in self.actors.items():
                     advantage = advantages[self.critic_of[key]][indices]
-                    memory = memories[key][steps[:, 0]]
-                    log_probs, entropies = [], []
-                    for j in range(length):
-                        if j:
-                            memory = memory * (1 - episode_ends[steps[:, j - 1]]).unsqueeze(-1)
-                        distribution, memory = actor(states[key][steps[:, j]], memory)
-                        log_probs.append(distribution.log_prob(actions[key][steps[:, j]]))
-                        entropies.append(distribution.entropy())
-                    log_prob = torch.stack(log_probs, dim=1).reshape(-1)
+                    distribution = actor(states[key][indices])
+                    log_prob = distribution.log_prob(actions[key][indices])
                     ratio = (log_prob - old_log_probs[key][indices]).exp()
                     actor_loss = -torch.minimum(
                         ratio * advantage, ratio.clamp(1 - c.clip, 1 + c.clip) * advantage
                     ).mean()
-                    entropy = torch.stack(entropies).mean()
+                    entropy = distribution.entropy().mean()
                     self._step(
                         self.actor_optimizers[key], actor, actor_loss - c.entropy_coef * entropy
                     )

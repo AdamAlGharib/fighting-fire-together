@@ -93,7 +93,7 @@ def test_actor_never_picks_a_masked_action():
     learner, states = make_learner(MAPPO)
     state = states["0"].clone()
     state[-5:] = torch.tensor([1.0, 0.0, 1.0, 0.0, 0.0])  # Only STILL and EAST valid.
-    distribution, _ = learner.actors["0"](state)
+    distribution = learner.actors["0"](state)
     assert distribution.probs[[1, 3, 4]].max().item() < 1e-6
     assert int(distribution.probs.argmax()) in (0, 2)
 

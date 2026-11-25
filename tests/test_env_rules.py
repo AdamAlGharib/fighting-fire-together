@@ -102,27 +102,6 @@ def test_scouts_are_rewarded_for_stale_cells_and_new_fires():
         env.close()
 
 
-def test_previous_move_is_observed_and_follows_movement_turns():
-    from fighting_fire_together.env import EAST, STILL
-
-    env = FightingFireTogetherEnv(size=11, fire_stage="1", alpha=0.0, observe_previous_move=True)
-    try:
-        observations, _ = env.reset(seed=0)
-        extinguisher = str(env.scout_count)
-        assert observations["0"]["previous_move"].tolist() == [1, 0, 0, 0, 0]  # STILL.
-        moves = {str(i): EAST for i in range(env.agent_count)}
-        observations, *_ = env.step(env.joint_action(moves))  # Step 0: everyone moves.
-        assert observations["0"]["previous_move"][EAST] == 1
-        assert observations[extinguisher]["previous_move"][EAST] == 1
-        moves = {str(i): STILL for i in range(env.agent_count)}
-        observations, *_ = env.step(env.joint_action(moves))  # Step 1: scouts only.
-        assert observations["0"]["previous_move"][STILL] == 1
-        # The extinguisher's last movement turn is still the EAST move.
-        assert observations[extinguisher]["previous_move"][EAST] == 1
-    finally:
-        env.close()
-
-
 def test_memory_is_shared_by_scouts_and_hidden_from_extinguishers():
     env = FightingFireTogetherEnv(size=11, fire_stage="1")
     try:
@@ -177,6 +156,22 @@ def test_action_mask_rules_out_moves_into_walls():
         assert not mask[SOUTH] and not mask[WEST]
         observations = env._observations()
         np.testing.assert_array_equal(observations["0"]["action_mask"], mask)
+    finally:
+        env.close()
+
+
+def test_action_mask_allows_only_still_when_an_agent_cannot_move():
+    from fighting_fire_together.env import STILL
+
+    env = FightingFireTogetherEnv(size=11, fire_stage="1")
+    try:
+        observations, _ = env.reset(seed=0)
+        extinguisher = str(env.scout_count)
+        assert observations[extinguisher]["action_mask"].sum() > 1  # Step 0: everyone moves.
+        stay = {str(i): STILL for i in range(env.agent_count)}
+        observations, *_ = env.step(env.joint_action(stay))
+        assert observations[extinguisher]["action_mask"].tolist() == [1, 0, 0, 0, 0]
+        assert observations["0"]["action_mask"].sum() > 1  # Scouts move every step.
     finally:
         env.close()
 
@@ -256,5 +251,29 @@ def test_coverage_targets_are_fires_the_extinguishers_know_about():
         place(env, env.scout_count, (12, 12))  # An extinguisher now sees it directly.
         env.messages[:] = 0
         assert env.coverage_targets() == [(13, 13)]
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("communication", [True, False])
+def test_shared_positions_rank_extinguishers_per_report(communication):
+    env = FightingFireTogetherEnv(
+        size=11, fire_stage="1", share_positions=True, communication_enabled=communication
+    )
+    try:
+        env.reset(seed=0)
+        # Extinguishers 2 and 4 are both 2 moves from (5, 5); the lower id wins the tie.
+        for index, pos in zip((2, 3, 4), ((8, 5), (1, 1), (5, 8)), strict=True):
+            place(env, index, pos)
+        env.messages = np.asarray([[1, 5, 5], [0, 0, 0]])
+        observations = env._observations()
+        ranks = {i: observations[str(i)]["closer_teammates"].tolist() for i in range(5)}
+        if communication:
+            assert ranks == {0: [0, 0], 1: [0, 0], 2: [0, 0], 3: [2, 0], 4: [1, 0]}
+        else:
+            assert all(rank == [0, 0] for rank in ranks.values())
+        assert env.observation_space["2"]["closer_teammates"].contains(
+            observations["2"]["closer_teammates"]
+        )
     finally:
         env.close()
