@@ -33,6 +33,22 @@ def encode_hand_coded_message(
     return np.asarray([1, x, y], dtype=np.int64)
 
 
+FIRE_STAGES = ("1", "2", "3", "random")
+
+
+class CurriculumWildfire(WildfireEnv):
+    """Keep recently suppressed cells out of the upstream spread calculation."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.protected_through: dict[tuple[int, int], int] = {}
+        super().__init__(**kwargs)
+
+    def neighbors_on_fire(self, tree_pos):
+        if self.protected_through.get(tuple(tree_pos), -1) >= self.step_count:
+            return 0
+        return super().neighbors_on_fire(tree_pos)
+
+
 class FightingFireTogetherEnv(gym.Wrapper):
     """Extend upstream Wildfire with asymmetric roles, messages, and building stakes.
 
@@ -54,6 +70,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         extinguisher_view_radius: int = 2,
         communication_enabled: bool = True,
         building_count: int = 3,
+        fire_stage: str | None = None,
+        reignition_cooldown: int | None = None,
         building_loss_penalty: float = 20.0,
         **upstream_options: Any,
     ) -> None:
@@ -62,6 +80,21 @@ class FightingFireTogetherEnv(gym.Wrapper):
         if size < 7:
             raise ValueError("size must be at least 7")
 
+        if fire_stage is not None and fire_stage not in FIRE_STAGES:
+            raise ValueError(f"fire_stage must be one of {FIRE_STAGES}")
+        if reignition_cooldown is None:
+            reignition_cooldown = 3 if fire_stage is not None else 0
+        if reignition_cooldown < 0:
+            raise ValueError("reignition_cooldown must be nonnegative")
+
+        self.fire_stage = fire_stage
+        self.reignition_cooldown = reignition_cooldown
+        interior = size - 2
+        self._fixed_ignitions = (
+            (interior // 2, max(3, interior // 3)),
+            (3 * interior // 4, max(3, interior // 2)),
+            (interior // 2, max(4, 3 * interior // 4)),
+        )
         self.scout_count = scout_count
         self.extinguisher_count = extinguisher_count
         self.agent_count = scout_count + extinguisher_count
@@ -82,7 +115,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 for x in range(1, size - 1)
             )[: self.agent_count],
         )
-        base = WildfireEnv(
+        base = CurriculumWildfire(
             size=size,
             num_agents=self.agent_count,
             alpha=alpha,
@@ -129,7 +162,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         )
 
     @property
-    def upstream(self) -> WildfireEnv:
+    def upstream(self) -> CurriculumWildfire:
         return self.env
 
     def hand_coded_messages(self) -> dict[str, np.ndarray]:
@@ -158,7 +191,44 @@ class FightingFireTogetherEnv(gym.Wrapper):
             messages[str(i)] = encode_hand_coded_message(visible_fires, (sx, sy))
         return messages
 
+    def _set_tree_state(self, x: int, y: int, state: int) -> None:
+        for grid in (self.upstream.helper_grid, self.upstream.grid):
+            tree = grid.get(x, y)
+            if tree is not None and tree.type == "tree":
+                tree.state = state
+                tree.color = STATE_IDX_TO_COLOR_WILDFIRE[state]
+
+    def _set_curriculum_ignitions(self) -> None:
+        trees = self.upstream.unburnt_trees
+        if self.fire_stage == "random":
+            # One ignition, as in stage 1. Use Gym's seeded RNG to pick its tile.
+            tiles = [
+                tuple(tree.pos)
+                for tree in trees
+                if not tree.agent_above
+                and tuple(tree.pos) not in self.building_positions
+            ]
+            if not tiles:
+                raise ValueError("Random fire stage needs a tile without an agent or building")
+            burning = {tiles[int(self.upstream.np_random.integers(len(tiles)))]}
+        else:
+            burning = set(self._fixed_ignitions[: int(self.fire_stage)])
+        for tree in trees:
+            x, y = map(int, tree.pos)
+            self._set_tree_state(x, y, int((x, y) in burning))
+        self.upstream.trees_on_fire = len(burning)
+
     def _place_buildings(self) -> None:
+        if self.fire_stage is not None:
+            tiles = sorted(
+                tuple(map(int, tree.pos))
+                for tree in self.upstream.unburnt_trees
+                if tuple(tree.pos) not in self._fixed_ignitions
+            )
+            np.random.default_rng(0).shuffle(tiles)
+            self.building_positions = set(tiles[: self.building_count])
+            self._lost_buildings = 0
+            return
         trees = [
             obj
             for obj in self.upstream.helper_grid.grid
@@ -215,11 +285,15 @@ class FightingFireTogetherEnv(gym.Wrapper):
         return result
 
     def reset(self, **kwargs: Any):
+        self.upstream.protected_through.clear()
         observations, info = self.upstream.reset(**kwargs)
         for i in range(self.scout_count):
             self.upstream.agents[i].color = "white"
         self.messages.fill(0)
         self._place_buildings()
+        if self.fire_stage is not None:
+            self._set_curriculum_ignitions()
+            observations = {str(i): obs for i, obs in enumerate(self.upstream._get_obs())}
         info = dict(info)
         info.update(self._metrics())
         return self._observations(observations), info
@@ -258,27 +332,31 @@ class FightingFireTogetherEnv(gym.Wrapper):
         old_lost = self._lost_buildings
         observations, rewards, terminated, truncated, infos = self.upstream.step(moves)
 
-        # Extinguishers directly suppress fire on their cell and all surrounding cells, restoring any burning tiles.
+        protected = self.upstream.protected_through
+        step = self.upstream.step_count
+        for pos, expiry in tuple(protected.items()):
+            if expiry <= step:
+                del protected[pos]
+
+        # Extinguishers clear burning tiles in their existing 3×3 area.
         for i in range(self.scout_count, self.agent_count):
             x, y = map(int, self.upstream.agents[i].pos)
-
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     target_x = x + dx
                     target_y = y + dy
-
-                    if not(0 <= target_x < self.upstream.grid_size and 0 <= target_y < self.upstream.grid_size):
+                    if not (
+                        0 <= target_x < self.upstream.grid_size
+                        and 0 <= target_y < self.upstream.grid_size
+                    ):
                         continue
 
                     tree = self.upstream.helper_grid.get(target_x, target_y)
                     if tree is not None and tree.type == "tree" and tree.state == 1:
-                        tree.state = 0
-                        tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
+                        self._set_tree_state(target_x, target_y, 0)
                         self.upstream.trees_on_fire -= 1
-                        grid_tree = self.upstream.grid.get(target_x, target_y)
-                        if grid_tree is not None and grid_tree.type == "tree":
-                            grid_tree.state = 0
-                            grid_tree.color = STATE_IDX_TO_COLOR_WILDFIRE[0]
+                        if self.reignition_cooldown:
+                            protected[target_x, target_y] = step + self.reignition_cooldown
 
         self._lost_buildings = sum(
             (tree := self.upstream.helper_grid.get(x, y)) is None or tree.state == 2
