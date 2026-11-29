@@ -47,10 +47,13 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `video.py` | `GifRecorder`: renders evaluation episodes to GIFs |
 | `report.py` | Markdown evaluation table and training-curve figure from `training.json` |
 | `paths.py` | Output layout: `outputs/runs/<budget>/<run>/` and matching `outputs/logs/` |
+| `clustering.py` | Study variant (`variant="clusters"`): scouts report fire clusters (from their view or shared memory) that also become coverage targets; optional privileged global state |
+| `mappo_global.py` | MAPPO whose critics read that global state (`mappo_global`) |
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
 | `scripts/run_policy_comparison.py` | Full IPPO/MAPPO comparison |
 | `scripts/run_jitter_study.py` | Coverage weight and extinguisher coordination study (report notes 4.8) |
 | `scripts/diagnose_extinguishers.py` | Why extinguishers move back and forth; who answers a report |
+| `scripts/run_cluster_study.py` | Cluster (meta-map) study on a 21x21 map (report notes 4.10) |
 
 The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
 

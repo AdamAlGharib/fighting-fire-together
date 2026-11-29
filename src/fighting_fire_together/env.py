@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, ClassVar
 
 import gym_multigrid  # noqa: F401 - registers the upstream environment id
 import gymnasium as gym
@@ -17,6 +17,8 @@ HEALTHY, BURNING, BURNT, NO_TREE = 0, 1, 2, -1
 # Movement actions (gym_multigrid WildfireActions); y grows southward.
 STILL, NORTH, EAST, SOUTH, WEST = range(5)
 MOVE_OFFSETS = {NORTH: (0, -1), EAST: (1, 0), SOUTH: (0, 1), WEST: (-1, 0)}
+# Key of the privileged global state in encoded observations (see global_state).
+GLOBAL_STATE = "global"
 
 
 def encode_hand_coded_message(
@@ -69,7 +71,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
     With ``share_positions`` (and communication on), extinguishers also
     broadcast their positions; each one then observes, per scout report, how
     many teammates are closer to the reported fire than itself.
+
+    Variants (subclasses with their own ``variant`` name, e.g. clustering.py)
+    change the scout reports; ``make_env`` builds one from a config.
     """
+
+    variant: ClassVar[str] = "default"
+    variants: ClassVar[dict[str, type[FightingFireTogetherEnv]]] = {}
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        FightingFireTogetherEnv.variants[cls.variant] = cls
 
     def __init__(
         self,
@@ -307,7 +319,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         ys, xs = np.nonzero((self.tree_states() == BURNING) & visible)
         known = set(zip(xs.tolist(), ys.tolist(), strict=True))
         if self.communication_enabled:
-            known |= {(int(x), int(y)) for has_target, x, y in self.messages if has_target}
+            known |= {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
         return sorted(known)
 
     def reward_groups(self) -> dict[str, list[int]]:
@@ -354,9 +366,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
         inside the suppression square; ties go to the lower agent id, so every
         report has exactly one extinguisher with 0. Zero where there is no report.
         """
-        result = np.zeros(self.scout_count, dtype=np.int64)
+        result = np.zeros(len(self.messages), dtype=np.int64)
         others = [j for j in range(self.scout_count, self.agent_count) if j != agent_index]
-        for r, (has_target, x, y) in enumerate(self.messages):
+        for r, (has_target, x, y) in enumerate(self.messages[:, :3]):
             if not has_target:
                 continue
             target = (int(x), int(y))
@@ -387,6 +399,26 @@ class FightingFireTogetherEnv(gym.Wrapper):
         offsets = np.abs(np.asarray(targets)[:, None, :] - agents[None, :, :])
         moves = np.clip(offsets - reach, 0, None).sum(axis=-1)
         return float(moves.min(axis=1).sum())
+
+    def report_features(self, messages: np.ndarray) -> np.ndarray:
+        """Extra per-report inputs for the actors, beyond [has_target, dx, dy] (none here)."""
+        return np.zeros((len(messages), 0), dtype=np.float32)
+
+    def global_state(self) -> np.ndarray | None:
+        """Privileged state for centralized critics; None when the variant has none."""
+        return None
+
+    def _read_messages(self, action: dict[str, Any]) -> np.ndarray:
+        """This step's reports from the joint action, one row per report."""
+        if not self.communication_enabled:
+            return np.zeros_like(self.messages)
+        if not self.action_space["messages"].contains(action.get("messages")):
+            raise ValueError("messages must contain [has_target, global_x, global_y] per scout")
+        messages = np.asarray(
+            [action["messages"][str(i)] for i in range(self.scout_count)], dtype=np.int64
+        )
+        messages[messages[:, 0] == 0] = 0  # Coordinates mean nothing without a target.
+        return messages
 
     # --- Grid state and visibility ---------------------------------------------------
     def tree_states(self) -> np.ndarray:
@@ -570,7 +602,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 result[str(i)]["closer_teammates"] = (
                     self.closer_teammates(i)
                     if self.communication_enabled and not is_scout
-                    else np.zeros(self.scout_count, dtype=np.int64)
+                    else np.zeros(len(self.messages), dtype=np.int64)
                 )
         return result
 
@@ -610,16 +642,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
     def step(self, action: dict[str, Any]):
         moves = dict(action["moves"])
-        if self.communication_enabled:
-            if not self.action_space["messages"].contains(action.get("messages")):
-                raise ValueError("messages must contain [has_target, global_x, global_y] per scout")
-            new_messages = np.asarray(
-                [action["messages"][str(i)] for i in range(self.scout_count)], dtype=np.int64
-            )
-            # Coordinates have no meaning when has_target is false.
-            new_messages[new_messages[:, 0] == 0] = 0
-        else:
-            new_messages = np.zeros_like(self.messages)
+        new_messages = self._read_messages(action)
 
         # Extinguishers move every other step; scouts can move at every step.
         movers = self.moving_agents()
@@ -717,3 +740,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
         }
         infos = {key: {**value, **metrics} for key, value in infos.items()}
         return self._observations(), rewards, terminated, truncated, infos
+
+
+FightingFireTogetherEnv.variants["default"] = FightingFireTogetherEnv
+
+
+def make_env(**config: Any) -> FightingFireTogetherEnv:
+    """Build the environment variant named by ``config["variant"]`` (default: the base one)."""
+    name = config.pop("variant", "default")
+    if name not in FightingFireTogetherEnv.variants:
+        raise ValueError(f"unknown environment variant {name!r}")
+    return FightingFireTogetherEnv.variants[name](**config)

@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import ippo, mappo  # noqa: F401 - registers the algorithms
+from . import ippo, mappo, mappo_global  # noqa: F401 - registers the algorithms
 from .curriculum import Stage, scenario_label
-from .env import FightingFireTogetherEnv
+from .env import make_env
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
 from .policies import LearnedPolicy
@@ -78,7 +78,7 @@ def train(
 
     seed_everything(seed)
     torch.set_num_threads(1)
-    env = FightingFireTogetherEnv(**env_config)
+    env = make_env(**env_config)
     started = time.monotonic()
     try:
         observations, _ = env.reset(seed=seed)
@@ -192,7 +192,7 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner, dict]:
         raise ValueError(f"{checkpoint} uses a memory option that is no longer supported")
     saved["ppo"].pop("chunk_length", None)
     learner_cls = ALGORITHMS[saved["algorithm"]]
-    env = FightingFireTogetherEnv(**saved["env_config"])
+    env = make_env(**saved["env_config"])
     try:
         observations, _ = env.reset(seed=0)
         states = encode_observations(env, observations)

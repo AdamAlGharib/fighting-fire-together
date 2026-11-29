@@ -27,7 +27,7 @@ from pathlib import Path
 
 import torch
 
-from fighting_fire_together.env import BURNING, MOVE_OFFSETS, STILL, FightingFireTogetherEnv
+from fighting_fire_together.env import BURNING, MOVE_OFFSETS, STILL, make_env
 from fighting_fire_together.evaluation import seed_everything
 from fighting_fire_together.ppo import encode_observations
 from fighting_fire_together.training import load_checkpoint
@@ -53,7 +53,7 @@ def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) ->
     reversals = collections.Counter()
     dispatch_turns, dispatch_toward = collections.Counter(), collections.Counter()
     for stage, alpha in SCENARIOS:
-        env = FightingFireTogetherEnv(**{**saved["env_config"], "fire_stage": stage, "alpha": alpha})
+        env = make_env(**{**saved["env_config"], "fire_stage": stage, "alpha": alpha})
         for episode in range(episodes):
             episode_seed = seed + episode
             seed_everything(episode_seed)
@@ -70,7 +70,7 @@ def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) ->
                     )
                 moves = {key: int(action) for key, action in actions.items()}
                 fires = env.tree_states() == BURNING
-                reports = [(int(x), int(y)) for has, x, y in env.messages if has]
+                reports = [(int(x), int(y)) for has, x, y in env.messages[:, :3] if has]
                 context = {}
                 for i in range(env.scout_count, env.agent_count):
                     if i not in movers:
@@ -98,7 +98,7 @@ def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) ->
                     if not sees_fire:
                         count_reversal(reversals, last_turn.get(i), position, move, target)
                         ranks = env.closer_teammates(i)
-                        for r, (has, x, y) in enumerate(env.messages):
+                        for r, (has, x, y) in enumerate(env.messages[:, :3]):
                             if has:
                                 dispatch_turns[int(ranks[r])] += 1
                                 dispatch_toward[int(ranks[r])] += moves_toward(

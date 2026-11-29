@@ -82,11 +82,13 @@ def test_critic_rewards_follow_roles():
 
 def test_algorithms_differ_only_in_critic_layout():
     shared = {name for name, value in vars(PPOLearner).items() if callable(value)}
-    for learner_cls in (IPPO, MAPPO):
+    from fighting_fire_together.mappo_global import MAPPOGlobalState
+
+    for learner_cls in (IPPO, MAPPO, MAPPOGlobalState):
         overridden = {name for name, value in vars(learner_cls).items() if callable(value)}
         assert overridden == {"critic_groups", "critic_input"}
         assert overridden < shared
-    assert PPOLearner.registry == {"ippo": IPPO, "mappo": MAPPO}
+    assert PPOLearner.registry == {"ippo": IPPO, "mappo": MAPPO, "mappo_global": MAPPOGlobalState}
 
 
 def test_actor_never_picks_a_masked_action():

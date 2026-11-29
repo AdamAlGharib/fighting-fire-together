@@ -412,12 +412,24 @@ Findings:
 - **IPPO trains about 15-20% faster** (smaller critic inputs).
 - **No division of labour with IPPO either:** the closest extinguisher heads for a report about as often as the others (rank 0/1/2: 57-76% / 58-80% / 60-85%).
 
+### 4.10 Cluster (meta-map) study: set up, not yet run
+
+Idea (team sketch): scouts report *clusters* of fire (centre and size) instead of one tile; clusters are the extinguishers' targets, so separate clusters can go to separate extinguishers; and once a scout has seen a fire it stays reported, so the scout can move on and search ("it won't need to report it again").
+
+Implemented as separate code so it can be compared before integrating:
+
+- `clustering.py`, environment variant `"clusters"`. `cluster_fires` groups fire cells greedily: the cell with the most fires within `cluster_radius` (default 2, a 5x5 area) seeds a cluster that takes them all; repeat. Scouts broadcast up to `cluster_slots` (3) clusters `[has, x, y, size]`, largest first. Source `view`: fires the scouts see now. Source `memory`: the scouts' shared memory of known fires (the meta-map), so reports outlive the scout's view. Extinguisher coverage targets are the clusters of all fires they know about, each weighted by its size. Position sharing ranks extinguishers per cluster, as before.
+- `global_critic_state` adds a privileged global state (true fire clusters, every agent's position, building states, current reports, time), used only by `mappo_global.py`: MAPPO whose critics read it instead of the concatenated observations (task 6).
+- Core changes are behaviour-preserving hooks (`make_env` variants, `_read_messages`, `report_features`, `global_state`); an earlier checkpoint re-evaluates identically.
+
+Study (`scripts/run_cluster_study.py`): a larger map, size 21 with a 150-step limit (the oracle contains 100/100/95/95% of stages 1/2/3/random, random movement 15/0/0/0%; size 21 with 100 steps leaves even the oracle at 80% on three fires). 200k steps (50k per stage), since 100k is undertrained (teammate's long runs: about 62-72% at 100k, about 94% from 500k on, IPPO about equal to MAPPO). Arms, all with the 4.8 best settings (mask, coverage 0.5, position sharing, per-extinguisher rewards), seeds 7 and 8: `nearest` (current protocol, baseline at the new size), `view`, `memory`, `view_critic`, `memory_critic`. Training speed is about 30-45 ms per step per process on a laptop CPU; a GPU does not help (small networks, CPU-bound simulation).
+
 ## 5. Open work
 
 - **Division of labour between extinguishers (2.17).** Measure it where it matters (two separate reports at once), then try a stronger per-agent signal (larger coverage weight under `agent_coverage`, or reporting fire clusters so "this patch needs two" is explicit; ties into the meta-map).
 - **Third seed** for the mask and coordination arms before final claims; combine with recurrent actors (4.7).
 
-- **Meta-map / global critic state (task 6).** Fire clusters (centre and size) as coverage targets and as the MAPPO critic input. Hook points: `env.coverage_targets()` and `MAPPO.critic_input`.
+- **Meta-map / global critic state (task 6).** Implemented as a separate study (4.10); run it, then integrate the better report source into the core environment.
 - **Learned messages** (proposal's main experiment) and the message-shuffle test.
 - **IPPO vs MAPPO (4.9): done on 2 seeds, roughly tied.** Needs at least 3-5 seeds and 100-episode evaluations before claiming a difference; a meta-map critic input is the change most likely to separate them.
 - **Partially observing greedy baseline** (the proposal's "greedy policy"), distinct from the oracle.
