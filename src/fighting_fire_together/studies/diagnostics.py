@@ -14,7 +14,7 @@ reversals happen when no fire is in view (did the reported fire move or vanish?)
 and, per report, how often the closest extinguisher (rank 0) and the others move
 toward it (division of labour).
 
-    python scripts/diagnose_extinguishers.py outputs/runs/100k/jitter-study/coord_cw0.5_seed7
+    python -m fighting_fire_together.studies.diagnostics outputs/runs/100k/jitter-study/coord_cw0.5_seed7
 
 writes ``extinguisher-diagnostics.txt`` into the run folder and prints it.
 """
@@ -68,7 +68,10 @@ def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) ->
                     actions, _ = learner.act(
                         encode_observations(env, observations), deterministic=deterministic
                     )
-                moves = {key: int(action) for key, action in actions.items()}
+                actions = {key: int(action) for key, action in actions.items()}
+                # Variants whose actions carry more than a move (e.g. "intent") say which part moves.
+                move_of = getattr(env, "move_of", lambda i, a: a)
+                moves = {key: move_of(int(key), action) for key, action in actions.items()}
                 fires = env.tree_states() == BURNING
                 reports = [(int(x), int(y)) for has, x, y in env.messages[:, :3] if has]
                 context = {}
@@ -105,7 +108,7 @@ def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) ->
                                     position, move, (int(x), int(y))
                                 )
                     last_turn[i] = (position, move, target)
-                observations, _, terminated, truncated, _ = env.step(env.joint_action(moves))
+                observations, _, terminated, truncated, _ = env.step(env.joint_action(actions))
                 done = terminated or truncated
                 for i in movers:
                     tracks[i].append(env.agent_position(i))

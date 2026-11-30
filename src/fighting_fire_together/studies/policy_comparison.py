@@ -2,9 +2,13 @@
 
 Both algorithms get the same curriculum, step budget, training seeds, and fixed
 evaluation seeds. Random movement and the privileged oracle are scored on the
-same suite as lower and upper reference points.
+same suite as lower and upper reference points. Trains six runs one after another
+(about an hour each at 100k steps): run it inside a Slurm job, not on a login node.
+
+    python -m fighting_fire_together.studies.policy_comparison
 """
 
+import argparse
 import json
 import time
 
@@ -40,6 +44,7 @@ SETTINGS = {
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()  # Only --help.
     curriculum = parse_curriculum(SETTINGS["curriculum"])
     steps = sum(stage.steps for stage in curriculum)
     study = time.strftime("policy-comparison_%Y%m%d_%H%M%S")

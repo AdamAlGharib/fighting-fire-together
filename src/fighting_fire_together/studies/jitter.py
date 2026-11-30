@@ -2,15 +2,15 @@
 
 Arms differ only in the options listed in ``ARMS``; every arm masks wait steps
 to STILL (always on in the environment). Runs train in parallel, then each is
-diagnosed with ``diagnose_extinguishers.py`` and a summary is written:
+diagnosed with ``studies.diagnostics`` and a summary is written:
 
     outputs/runs/100k/<study>/<arm>_seed<seed>/   model, training.json, diagnostics
     outputs/runs/100k/<study>/summary.md
     outputs/logs/100k/<study>/<arm>_seed<seed>.log
 
-    python scripts/run_jitter_study.py
-    python scripts/run_jitter_study.py --study repro-check --arms coord_cw0.5 --seeds 7
-    python scripts/run_jitter_study.py --study ippo-study --algorithm ippo --arms mask_cw0.5
+    python -m fighting_fire_together.studies.jitter
+    python -m fighting_fire_together.studies.jitter --study repro-check --arms coord_cw0.5 --seeds 7
+    python -m fighting_fire_together.studies.jitter --study ippo-study --algorithm ippo --arms mask_cw0.5
 """
 
 from __future__ import annotations
@@ -18,13 +18,10 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-from diagnose_extinguishers import diagnose
+from fighting_fire_together.studies.diagnostics import diagnose
 
 from fighting_fire_together.curriculum import parse_curriculum
 from fighting_fire_together.paths import run_directory
