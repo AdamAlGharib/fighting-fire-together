@@ -25,7 +25,11 @@ def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
     env.add_argument("--scout-view-radius", type=int, default=4)
     env.add_argument("--extinguisher-view-radius", type=int, default=2)
     env.add_argument("--reignition-cooldown", type=int, help="Steps a suppressed tile is protected")
-    env.add_argument("--no-communication", action="store_true")
+    communication = env.add_mutually_exclusive_group()
+    communication.add_argument("--no-communication", action="store_true")
+    communication.add_argument(
+        "--learned-messages", action="store_true", help="Learn one of five symbols per scout"
+    )
     env.add_argument("--random-spawn", action="store_true", help="Random start tiles per episode")
     env.add_argument(
         "--share-positions",
@@ -57,6 +61,7 @@ def environment_config(args: argparse.Namespace) -> dict:
         "extinguisher_view_radius": args.extinguisher_view_radius,
         "reignition_cooldown": args.reignition_cooldown,
         "communication_enabled": not args.no_communication,
+        "learned_messages": args.learned_messages,
         "coverage_weight": args.coverage_weight,
         "explore_weight": args.explore_weight,
         "spot_weight": args.spot_weight,
@@ -77,11 +82,13 @@ def run_train(args: argparse.Namespace) -> None:
         if args.curriculum
         else [Stage(args.fire_stage, None, args.steps)]
     )
+    run_name = f"{args.algorithm}_seed{args.seed}"
+    if args.learned_messages:
+        run_name += "_learned_messages"
     train(
         args.algorithm,
         curriculum=curriculum,
-        output=args.output
-        or run_directory(f"{args.algorithm}_seed{args.seed}", sum(s.steps for s in curriculum)),
+        output=args.output or run_directory(run_name, sum(s.steps for s in curriculum)),
         rollout_steps=args.rollout_steps,
         seed=args.seed,
         eval_episodes=args.eval_episodes,

@@ -1,9 +1,8 @@
 """Policies that pick movement for every agent: ``moves(env, observations) -> {key: action}``.
 
-Message actions are not chosen here; ``env.joint_action`` adds the hand-coded
-scout reports. Learned and random policies choose only moves the ``action_mask``
-allows; the oracle never walks into a wall, and the environment turns any move
-on a wait step into STILL.
+Trained policies also expose the joint action so evaluation can use the scout's
+sampled symbol. Trained and random policies obey the movement mask; the oracle
+never walks into a wall, and the environment forces STILL on wait steps.
 """
 
 from __future__ import annotations
@@ -32,9 +31,12 @@ class LearnedPolicy:
         self.deterministic = deterministic
 
     def moves(self, env, observations):
+        return self.joint_action(env, observations)["moves"]
+
+    def joint_action(self, env, observations):
         states = encode_observations(env, observations)
         actions, _ = self.learner.act(states, deterministic=self.deterministic)
-        return {key: int(action) for key, action in actions.items()}
+        return self.learner.joint_action(env, actions)
 
 
 class RandomPolicy:

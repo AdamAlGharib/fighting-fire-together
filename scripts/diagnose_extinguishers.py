@@ -49,6 +49,8 @@ def moves_toward(position, move, target) -> bool:
 
 def diagnose(checkpoint: Path, episodes: int, seed: int, deterministic: bool) -> str:
     learner, saved = load_checkpoint(checkpoint)
+    if saved["env_config"].get("learned_messages"):
+        raise SystemExit("This diagnostic measures movement toward coordinate reports.")
     turns = collections.Counter()  # (kind, measure) -> count
     reversals = collections.Counter()
     dispatch_turns, dispatch_toward = collections.Counter(), collections.Counter()

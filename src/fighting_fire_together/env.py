@@ -17,6 +17,8 @@ HEALTHY, BURNING, BURNT, NO_TREE = 0, 1, 2, -1
 # Movement actions (gym_multigrid WildfireActions); y grows southward.
 STILL, NORTH, EAST, SOUTH, WEST = range(5)
 MOVE_OFFSETS = {NORTH: (0, -1), EAST: (1, 0), SOUTH: (0, 1), WEST: (-1, 0)}
+MESSAGE_VOCABULARY = 5
+NO_SYMBOL = MESSAGE_VOCABULARY  # Observation only; scouts cannot send this.
 
 
 def encode_hand_coded_message(
@@ -83,6 +85,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         scout_view_radius: int = 4,
         extinguisher_view_radius: int = 2,
         communication_enabled: bool = True,
+        learned_messages: bool = False,
         building_count: int = 3,
         fire_stage: str | None = None,
         reignition_cooldown: int | None = None,
@@ -114,6 +117,13 @@ class FightingFireTogetherEnv(gym.Wrapper):
             raise ValueError("shaping_gamma must be in [0, 1]")
         if stale_after < 1:
             raise ValueError("stale_after must be positive")
+        if learned_messages and not communication_enabled:
+            raise ValueError("learned messages require communication to be enabled")
+        if learned_messages and (share_positions or coverage_weight or agent_coverage):
+            raise ValueError(
+                "learned messages cannot be combined with coordinate-based "
+                "share_positions, coverage_weight, or agent_coverage"
+            )
 
         self.size = size
         self.fire_stage = fire_stage
@@ -130,6 +140,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.communication_enabled = communication_enabled
+        self.learned_messages = learned_messages
         self.building_count = max(0, building_count)
         self.building_loss_penalty = building_loss_penalty
         self.coverage_weight = coverage_weight
@@ -141,7 +152,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.random_spawn = random_spawn
         self.agent_coverage = agent_coverage
         self.share_positions = share_positions
-        self.messages = np.zeros((scout_count, 3), dtype=np.int64)
+        self.messages = (
+            np.full(scout_count, NO_SYMBOL, dtype=np.int64)
+            if learned_messages
+            else np.zeros((scout_count, 3), dtype=np.int64)
+        )
         self.building_positions: set[tuple[int, int]] = set()
         self._lost_buildings = 0
         self._coverage_loss = 0.0
@@ -171,7 +186,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self._map_side = base.grid_size_without_walls + 1
         self._map_cells = self._map_side**2
         action_spaces = {"moves": base.action_space}
-        if communication_enabled:
+        if learned_messages:
+            action_spaces["messages"] = spaces.Dict(
+                {str(i): spaces.Discrete(MESSAGE_VOCABULARY) for i in range(scout_count)}
+            )
+        elif communication_enabled:
             action_spaces["messages"] = spaces.Dict(
                 {str(i): spaces.MultiDiscrete([2, size, size]) for i in range(scout_count)}
             )
@@ -184,10 +203,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 "buildings": spaces.MultiBinary(self._map_cells),
                 # Keep observations structurally stable across comparison modes.
                 # Disabled communication has only the neutral value.
-                "messages": spaces.MultiDiscrete(
-                    np.tile(
-                        [2, size, size] if communication_enabled else [1, 1, 1],
-                        (scout_count, 1),
+                "messages": (
+                    spaces.MultiDiscrete(np.full(scout_count, MESSAGE_VOCABULARY + 1))
+                    if learned_messages
+                    else spaces.MultiDiscrete(
+                        np.tile(
+                            [2, size, size] if communication_enabled else [1, 1, 1],
+                            (scout_count, 1),
+                        )
                     )
                 ),
                 # Scouts' shared memory (zeros for extinguishers): channel 0 known
@@ -264,10 +287,18 @@ class FightingFireTogetherEnv(gym.Wrapper):
             return list(range(self.agent_count))
         return list(range(self.scout_count))
 
-    def joint_action(self, moves: dict[str, int]) -> dict[str, Any]:
-        """Wrap movement choices with this step's hand-coded scout reports."""
+    def joint_action(
+        self, moves: dict[str, int], symbols: dict[str, int] | None = None
+    ) -> dict[str, Any]:
+        """Bundle movement with learned symbols or the default coordinate reports."""
         action: dict[str, Any] = {"moves": moves}
-        if self.communication_enabled:
+        if self.learned_messages:
+            if symbols is None:
+                raise ValueError("learned communication requires a symbol from each scout")
+            action["messages"] = symbols
+        elif symbols is not None:
+            raise ValueError("symbols require learned communication")
+        elif self.communication_enabled:
             action["messages"] = self.hand_coded_messages()
         return action
 
@@ -306,7 +337,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
             visible |= self._world_view(i)
         ys, xs = np.nonzero((self.tree_states() == BURNING) & visible)
         known = set(zip(xs.tolist(), ys.tolist(), strict=True))
-        if self.communication_enabled:
+        if self.communication_enabled and not self.learned_messages:
             known |= {(int(x), int(y)) for has_target, x, y in self.messages if has_target}
         return sorted(known)
 
@@ -549,6 +580,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         for x, y in self.building_positions:
             buildings[y, x] = True
         memory = self._memory_observation()
+        no_reports = np.full_like(self.messages, NO_SYMBOL if self.learned_messages else 0)
         heard = self.messages.copy() if self.communication_enabled else np.zeros_like(self.messages)
         result = {}
         for i in range(self.agent_count):
@@ -561,7 +593,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
             result[str(i)] = {
                 "map": np.concatenate((layers.ravel(), raw[i][-1:])).astype(np.float32),
                 "buildings": (buildings[np.ix_(y + dy, x + dx)] & view).astype(np.int8).ravel(),
-                "messages": np.zeros_like(heard) if is_scout else heard,
+                "messages": no_reports.copy() if is_scout else heard,
                 "memory": memory if is_scout else np.zeros_like(memory),
                 "position": np.asarray((x, y), dtype=np.int64),
                 "action_mask": self.action_mask(i),
@@ -591,7 +623,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         _, info = self.upstream.reset(**kwargs)
         for i in range(self.scout_count):
             self.upstream.agents[i].color = "white"
-        self.messages.fill(0)
+        self.messages.fill(NO_SYMBOL if self.learned_messages else 0)
         self._place_buildings()
         if self.random_spawn:
             self._spawn_agents()
@@ -612,12 +644,15 @@ class FightingFireTogetherEnv(gym.Wrapper):
         moves = dict(action["moves"])
         if self.communication_enabled:
             if not self.action_space["messages"].contains(action.get("messages")):
+                if self.learned_messages:
+                    raise ValueError("messages must contain a symbol from 0 to 4 per scout")
                 raise ValueError("messages must contain [has_target, global_x, global_y] per scout")
             new_messages = np.asarray(
                 [action["messages"][str(i)] for i in range(self.scout_count)], dtype=np.int64
             )
-            # Coordinates have no meaning when has_target is false.
-            new_messages[new_messages[:, 0] == 0] = 0
+            if not self.learned_messages:
+                # Coordinates have no meaning when has_target is false.
+                new_messages[new_messages[:, 0] == 0] = 0
         else:
             new_messages = np.zeros_like(self.messages)
 

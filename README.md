@@ -13,7 +13,7 @@ The wrapper adds the deck's proposed rules:
 - Scout messages use a shared coordinate format and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
 - Each scout sends `[has_target, global_x, global_y]`, with x increasing east and y increasing south. `[1, 12, 4]` reports a fire at grid coordinate `(12, 4)`; `[0, 0, 0]` reports no visible fire. Receivers do not need the scout's location. The message describes the state before the movement action and is delivered in the next observation; the fire can change before the receiver arrives.
 - Use `env.hand_coded_messages()` after reset or a step to select the nearest visible fire per scout, then pass that dictionary as `action["messages"]`. The helper respects scout view radius. `encode_hand_coded_message(visible_global_fire_positions, scout_position)` also supports callers that already have visible fire coordinates. Policies must call these helpers explicitly; random action sampling does not produce hand-coded reports.
-- This replaces the previous direction symbols and `message_count` option. Message actions have three integers per scout and received messages have shape `(scout_count, 3)`. Existing policies/checkpoints expecting compass symbols must be updated. Future learned symbolic messages will require a separate protocol.
+- Coordinate reports have shape `(scout_count, 3)`. With `--learned-messages`, each scout instead chooses an integer from 0 to 4, and the receiver gets one symbol per scout.
 - Set `communication_enabled=False` to remove scout message actions and deliver only neutral message observations. This is an explicit no-communication mode, not a special message token.
 - Fire spreads according to `alpha` (default 0.06) and burns out according to `beta`; episodes end when fire is out, all forest is lost, or the step limit is reached.
 - Buildings are placed as high-value assets; losing one incurs a configurable penalty (default 20). A building is lost once burnt, or if it is still burning when the step limit ends the episode.
@@ -64,7 +64,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, and a fixed evaluation suite are available; learned messages, the meta-map critic state, a partially observing greedy baseline, QMIX, and tank refill remain to be added. The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, learned symbols, curriculum training, and a fixed evaluation suite are available. The meta-map critic state, a partially observing greedy baseline, QMIX, and tank refill remain to be added. The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -95,7 +95,7 @@ Both learners share all PPO machinery (`ppo.py`, `training.py`); `ippo.py` and `
 
 MAPPO has one critic per role because the roles receive different shaping terms; the task reward itself is shared. Shared PPO details: separate actor and critic networks (two 64-unit Tanh layers each), fixed-length rollouts (default 256 steps, spanning episodes), GAE (gamma 0.99, lambda 0.95), four shuffled minibatch epochs, clipping 0.2, Adam with learning rate 3e-4, entropy weight 0.01, gradient norm limit 0.5, and value normalization (critics regress running-normalized returns, as in Yu et al., 2022). The step limit is part of the task (time is observed, and burning buildings count as lost at the limit), so a timeout is a terminal state with no bootstrap.
 
-Actor input: the local map, visible buildings, received coordinate messages, the scouts' shared memory (zeros for extinguishers), and the agent's own position (the `position` observation field), with coordinates scaled to [0, 1]. Each received report is encoded relative to the receiver, `[has_target, dx, dy]` (fire minus own position, scaled), so following a report does not require learning a subtraction; the message protocol itself still carries global coordinates. Movement is learned; scout messages are the hand-coded nearest-fire reports. Evaluation uses deterministic argmax actions.
+Actor input: the local map, visible buildings, received messages, the scouts' shared memory (zeros for extinguishers), and the agent's own position (the `position` observation field), with coordinates scaled to [0, 1]. In the default mode, the actor sees each hand-coded report as `[has_target, dx, dy]` (fire minus own position, scaled). The message on the channel still carries global coordinates. Evaluation uses deterministic argmax actions by default.
 
 ```bash
 # Curriculum: stage[@alpha]:steps; evaluated at the end of every stage.
@@ -118,7 +118,26 @@ python -m fighting_fire_together evaluate --checkpoint outputs/runs/100k/mappo_s
 
 # No-communication comparison with the same roles.
 python -m fighting_fire_together train --algorithm ippo --curriculum 1@0.03:20000,random@0.08:20000 --no-communication
+
+# Learn a five-symbol protocol with the shared task reward.
+python -m fighting_fire_together train --algorithm mappo --learned-messages \
+    --fire-stage random --alpha 0.03 --steps 20000 --output outputs/learned-messages
+python -m fighting_fire_together evaluate --checkpoint outputs/learned-messages/model.pt
 ```
+
+With learned messages, scouts assign logits to their moves and to the five symbols. The
+probability of a pair is the product of the two probabilities, and PPO updates both
+choices using their joint log probability. Extinguishers receive the symbol as a one-hot
+vector on the next step. Symbol 0 is a valid action, while an all-zero vector denotes a
+report that has not arrived yet. The centralized MAPPO critics see those same encoded
+reports through the usual concatenated observations. Training needs no labels for the
+symbols.
+
+Learned symbols do not define fire coordinates, so omit `--share-positions`,
+`--coverage-weight`, and `--agent-coverage` in this mode. Evaluation reads the
+protocol from the checkpoint, and GIFs label scouts with their most recent symbol.
+The three-way symbol comparison and the shuffled-message evaluation described above
+are separate experiments.
 
 To share a finished run, `python -m fighting_fire_together report outputs/runs/100k/mappo_seed7` prints every evaluation as a Markdown table (paste it into GitHub, Discord, or the report) and saves `training.png` in the run directory: task reward per training episode with a moving mean (`--window`), and the contained fraction on the evaluation suite, with dashed lines at curriculum stage changes. `--no-plot` prints the table only.
 

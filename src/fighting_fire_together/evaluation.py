@@ -12,7 +12,7 @@ import torch
 
 from .curriculum import Scenario, scenario_label
 from .env import FightingFireTogetherEnv
-from .policies import Policy
+from .policies import LearnedPolicy, Policy
 
 
 def seed_everything(seed: int) -> None:
@@ -127,7 +127,12 @@ def run_episodes(
                 if human:
                     env.render()
                 movers = env.moving_agents()
-                action = env.joint_action(policy.moves(env, observations))
+                if isinstance(policy, LearnedPolicy):
+                    action = policy.joint_action(env, observations)
+                else:
+                    moves = policy.moves(env, observations)
+                    symbols = env.action_space["messages"].sample() if env.learned_messages else None
+                    action = env.joint_action(moves, symbols)
                 observations, _, terminated, truncated, infos = env.step(action)
                 totals.add(infos["0"])
                 movement.after_step(env, movers)

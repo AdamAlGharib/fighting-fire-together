@@ -1,8 +1,8 @@
 """Render evaluation episodes as animated GIFs, one file per episode.
 
 Pass a ``GifRecorder`` to ``evaluation.run_episodes`` (or ``evaluate --video DIR``).
-Each frame shows forest state, buildings, agents and their views, and the fire
-coordinates the scouts last reported.
+Each frame shows forest state, buildings, agents and their views, and the
+coordinates or symbols the scouts last reported.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .env import BURNING, BURNT, HEALTHY, NO_TREE, FightingFireTogetherEnv
+from .env import BURNING, BURNT, HEALTHY, NO_SYMBOL, NO_TREE, FightingFireTogetherEnv
 
 CELL_COLORS = {NO_TREE: "#e4e3df", HEALTHY: "#5f9e5f", BURNING: "#f05a28", BURNT: "#3b3a38"}
 SCOUT, EXTINGUISHER, INK, MUTED = "#2a78d6", "#ffffff", "#0b0b0b", "#52514e"
@@ -86,12 +86,16 @@ class GifRecorder:
             Line2D([], [], ls="", marker="^", ms=9, mfc=SCOUT, mec="white", label="scout"),
             Line2D([], [], ls="", marker="o", ms=9, mfc=EXTINGUISHER, mec=INK,
                    label="extinguisher"),
-            Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
-                   label="fire reported last step"),
             Line2D([], [], ls="--", color=SCOUT, label="scout view"),
             Line2D([], [], ls="--", color=EXTINGUISHER, path_effects=outline,
                    label="extinguisher view"),
         ]
+        if env.communication_enabled and not env.learned_messages:
+            legend.insert(
+                6,
+                Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
+                       label="fire reported last step"),
+            )
         figure.legend(handles=legend, loc="lower center", ncol=3, frameon=False, fontsize=8)
 
     def capture(self, env: FightingFireTogetherEnv, info: dict) -> None:
@@ -106,7 +110,12 @@ class GifRecorder:
             self.labels[i].set_position((x + 0.3, y - 0.3))
         self.scouts.set_offsets(positions[: env.scout_count])
         self.extinguishers.set_offsets(positions[env.scout_count :])
-        reported = [(x, y) for has_target, x, y in env.messages if has_target]
+        reported = []
+        if env.learned_messages:
+            for i, symbol in enumerate(env.messages):
+                self.labels[i].set_text(f"S{i}: {symbol}" if symbol != NO_SYMBOL else f"S{i}")
+        else:
+            reported = [(x, y) for has_target, x, y in env.messages if has_target]
         self.reports.set_offsets(reported if reported else np.empty((0, 2)))
         self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
         self.status.set_text(

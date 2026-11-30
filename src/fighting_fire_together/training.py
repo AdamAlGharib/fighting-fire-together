@@ -19,6 +19,7 @@ from .policies import LearnedPolicy
 from .ppo import PPOConfig, PPOLearner, encode_observations
 
 PROTOCOL = "global_fire_coordinates_v1"
+LEARNED_PROTOCOL = "learned_symbols_v1"
 ALGORITHMS = PPOLearner.registry
 
 
@@ -97,7 +98,7 @@ def train(
             for _ in range(min(rollout_steps, total_steps - step)):
                 actions, log_probs = learner.act(states)
                 values = learner.values(states)
-                action = env.joint_action({key: int(a) for key, a in actions.items()})
+                action = learner.joint_action(env, actions)
                 observations, rewards, terminated, truncated, infos = env.step(action)
                 next_states = encode_observations(env, observations)
                 ended = torch.tensor(float(terminated or truncated))
@@ -157,7 +158,7 @@ def train(
 
         metadata = {
             "algorithm": algorithm,
-            "protocol": PROTOCOL,
+            "protocol": LEARNED_PROTOCOL if env.learned_messages else PROTOCOL,
             "seed": seed,
             "steps": step,
             "env_config": env_config,
