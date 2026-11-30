@@ -1,0 +1,193 @@
+"""Re-evaluate finished runs on a larger, fresh test set (report notes 4.10-4.14).
+
+Training-time evaluations use 20 episodes per scenario from seed 10000, on the
+curriculum scenarios themselves: fixed ignition tiles (stages 1-3) and fixed
+buildings, so only spawns, the random-stage ignition, and spread randomness
+differ from training. This script plays each final checkpoint on
+
+- the four trained scenarios, 100 episodes each from seed 20000 (never used before), and
+- three held-out scenarios with spread rates no stage was trained on:
+  2@0.08 and 3@0.08 (fixed ignitions, faster spread) and random@0.10.
+
+    python -m fighting_fire_together.studies.reevaluation --run outputs/runs/200k/cluster-study/memory_seed7
+    python -m fighting_fire_together.studies.reevaluation --summarize cluster-study ippo-cluster-study
+
+``--run`` writes ``reeval.json`` in the run folder; ``--summarize`` reads every
+``<study>/<arm>_seed<seed>/reeval.json`` and writes ``runs/200k/reevaluation/summary.md``
+with random and oracle references on the same episodes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+from collections import defaultdict
+from pathlib import Path
+
+from fighting_fire_together.curriculum import scenario_label
+from fighting_fire_together.env import base_env_config
+from fighting_fire_together.evaluation import evaluation_suite
+from fighting_fire_together.paths import RUNS
+from fighting_fire_together.policies import LearnedPolicy, OraclePolicy, RandomPolicy
+from fighting_fire_together.training import load_checkpoint
+
+TRAINED = [("1", 0.03), ("2", 0.05), ("3", 0.06), ("random", 0.08)]
+HELD_OUT = [("2", 0.08), ("3", 0.08), ("random", 0.10)]
+# Three fires at random tiles: an ignition layout the fixed stages never show. Unseen for every
+# arm except those whose curriculum includes it (work-splitting study, 4.15).
+LAYOUT = [("random3", 0.06)]
+SCENARIOS = TRAINED + HELD_OUT + LAYOUT
+EPISODES = 100
+SEED = 20000
+ROOT = RUNS / "200k"
+# (better, baseline) pairs to compare per seed, when both arms exist.
+PAIRS = [
+    ("memory_critic", "nearest"), ("memory", "nearest"), ("view", "nearest"),
+    ("memory", "view"), ("view_critic", "view"), ("memory_critic", "memory"),
+    ("memory_critic", "view_critic"), ("ippo_memory", "ippo_nearest"),
+    ("memory_critic", "ippo_memory"), ("memory", "ippo_memory"), ("nearest", "ippo_nearest"),
+    # Messages vs targets (4.12): change one source at a time from either corner.
+    ("msg_memory_tgt_view", "view_critic"), ("msg_view_tgt_memory", "view_critic"),
+    ("memory_critic", "msg_memory_tgt_view"), ("memory_critic", "msg_view_tgt_memory"),
+    # Critic ablation (4.13), against the full memory_critic and the concatenated-obs critic.
+    ("memory_critic", "critic_no_fires"), ("memory_critic", "critic_no_positions"),
+    ("critic_no_fires", "memory"), ("critic_no_positions", "memory"),
+    # Intent messages (4.14), against the same setup without them.
+    ("intent_movement", "memory_critic"), ("intent_learned", "memory_critic"),
+    ("intent_learned", "intent_movement"),
+    # Work splitting (4.15, 300k): against the control at the same budget, and the combination.
+    ("rebalanced", "memory_critic"),
+]
+T_975 = {2: 12.71, 3: 4.30, 4: 3.18, 5: 2.78, 6: 2.57, 7: 2.45, 8: 2.36, 9: 2.31, 10: 2.26}
+
+
+def describe(label: str) -> str:
+    """Column title for a scenario label: "2@0.05" -> "2 fires, spread 0.05 (trained)"."""
+    stage, alpha = label.split("@")
+    count = stage[len("random"):] if stage.startswith("random") else stage
+    fires = f"{count or 1} fire{'s' if count not in ('', '1') else ''}"
+    if stage.startswith("random"):
+        fires += " at random tiles" if count else " at a random tile"
+    kind = {**{scenario_label(*s): "trained" for s in TRAINED},
+            **{scenario_label(*s): "unseen" for s in HELD_OUT},
+            **{scenario_label(*s): "random layout" for s in LAYOUT}}.get(label, "other")
+    return f"{fires}, spread {alpha} ({kind})"
+
+
+def study_path(study: str) -> Path:
+    """A study folder: "cluster-study" (under 200k) or "<budget>/<study>", e.g. "300k/work-splitting"."""
+    return RUNS / study if "/" in study else ROOT / study
+
+
+def output_dir(studies: list[str]) -> Path:
+    """reevaluation/ under the studies' budget folder (200k unless they all share another)."""
+    budgets = {study_path(s).parent for s in studies}
+    return (budgets.pop() if len(budgets) == 1 else ROOT) / "reevaluation"
+
+
+def evaluate_run(run: Path) -> None:
+    learner, saved = load_checkpoint(run / "model.pt")
+    results = evaluation_suite(
+        LearnedPolicy(learner), saved["env_config"], SCENARIOS, EPISODES, SEED
+    )
+    record = {"episodes": EPISODES, "seed": SEED, "held_out": [f"{s}@{a}" for s, a in HELD_OUT],
+              "results": results}
+    (run / "reeval.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(json.dumps({k: v["contained_fraction"] for k, v in results.items()}), flush=True)
+
+
+def references(env_config: dict) -> dict[str, dict]:
+    """Random movement and the oracle on the same episodes (base environment)."""
+    base = base_env_config(env_config)
+    return {name: evaluation_suite(policy, base, SCENARIOS, EPISODES, SEED)
+            for name, policy in [("random", RandomPolicy()), ("oracle", OraclePolicy())]}
+
+
+def summarize(studies: list[str]) -> str:
+    contained: dict[str, dict[int, dict[str, float]]] = defaultdict(dict)
+    env_config = None
+    for study in studies:
+        for path in sorted(study_path(study).glob("*_seed*/reeval.json")):
+            arm, seed = re.fullmatch(r"(.+)_seed(\d+)", path.parent.name).groups()
+            results = json.loads(path.read_text())["results"]
+            contained[arm][int(seed)] = {k: v["contained_fraction"] for k, v in results.items()}
+            if env_config is None:
+                env_config = json.loads((path.parent / "training.json").read_text()).get(
+                    "env_config")
+    if not contained:
+        raise SystemExit("no reeval.json found")
+    present = {k for by_seed in contained.values() for r in by_seed.values() for k in r}
+    labels = [k for k in map(lambda s: scenario_label(*s), SCENARIOS) if k in present]
+    head = ("| study | " + " | ".join(describe(k) for k in labels)
+            + " |\n|---|" + "---|" * len(labels))
+
+    lines = [f"# Re-evaluation: {EPISODES} episodes per scenario from seed {SEED}", "",
+             f"Studies: {', '.join(studies)}. Unseen: spread rates never trained on; random "
+             "layout: three fires at random tiles (trained only by curricula that include it). "
+             "'-': not evaluated for that run (re-evaluated before the scenario was added).", "",
+             "## Contained (mean ± sd over seeds)", "", head]
+    for arm, by_seed in contained.items():
+        cells = []
+        for k in labels:
+            values = [100 * r[k] for r in by_seed.values() if k in r]
+            sd = statistics.stdev(values) if len(values) > 1 else 0.0
+            cells.append(f"{statistics.mean(values):.0f} ± {sd:.0f}%" if values else "-")
+        lines.append(f"| {arm} (n={len(by_seed)}) | " + " | ".join(cells) + " |")
+    if env_config:
+        for name, results in references(env_config).items():
+            lines.append(f"| {name} (reference) | "
+                         + " | ".join(f"{100 * results[k]['contained_fraction']:.0f}%"
+                                      for k in labels) + " |")
+
+    lines += ["", f"## Per seed: contained out of {EPISODES}", ""]
+    for arm, by_seed in contained.items():
+        seeds = sorted(by_seed)
+        lines.append(f"- `{arm}` (seeds {'/'.join(map(str, seeds))}): " + ", ".join(
+            f"{k} " + "/".join(str(round(EPISODES * by_seed[s][k])) for s in seeds)
+            for k in labels if all(k in by_seed[s] for s in seeds)))
+
+    lines += ["", "## Paired differences (points; 95% CI over seeds; seeds better/worse)", "",
+              head.replace("| study |", "| comparison |", 1)]
+    for better, base in PAIRS:
+        if better not in contained or base not in contained:
+            continue
+        seeds = sorted(set(contained[better]) & set(contained[base]))
+        cells = []
+        for k in labels:
+            diffs = [100 * (contained[better][s][k] - contained[base][s][k]) for s in seeds
+                     if k in contained[better][s] and k in contained[base][s]]
+            if not diffs:
+                cells.append("-")
+                continue
+            mean = statistics.mean(diffs)
+            half = (T_975.get(len(diffs) - 1, 2.0) * statistics.stdev(diffs) / len(diffs) ** 0.5
+                    if len(diffs) > 1 else float("nan"))
+            up, down = sum(d > 0 for d in diffs), sum(d < 0 for d in diffs)
+            mark = "**" if len(diffs) > 1 and abs(mean) > half else ""
+            cells.append(f"{mark}{mean:+.0f} ± {half:.0f}{mark} ({up}/{down})")
+        lines.append(f"| `{better}` − `{base}` | " + " | ".join(cells) + " |")
+    lines += ["", "Bold: the 95% confidence interval of the mean paired difference excludes 0."]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--run", type=Path, help="Run folder with model.pt")
+    group.add_argument("--summarize", nargs="+", metavar="STUDY",
+                       help='Study folders under 200k, or "<budget>/<study>"')
+    args = parser.parse_args()
+    if args.run:
+        evaluate_run(args.run)
+        return
+    output = output_dir(args.summarize)
+    output.mkdir(parents=True, exist_ok=True)
+    text = summarize(args.summarize)
+    (output / "summary.md").write_text(text)
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
