@@ -26,6 +26,8 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 
 **How much to trust these numbers (details in 4.8, "Reliability").** Each contained percentage is the share of 20 fixed test episodes per scenario, averaged over two training seeds. The mask's improvement is consistent in every run (all four masked runs beat both unmasked runs on every scenario, by far more than evaluation noise) and matches the diagnosed mechanism, so we treat it as real; with only 2 seeds per arm it is not yet a formal significance result. Differences of about 10-15 points between the newer arms (e.g. coordination vs mask only) are within noise. Before the final report: re-evaluate on 100 episodes per scenario and train at least 3-5 seeds per arm. IPPO on the same settings (4.9) is roughly tied with MAPPO and also benefits fully from the fix.
 
+**Meta-map studies (4.10-4.15; Alliance cluster, size-21 map, 5 seeds, re-evaluated on 100 fresh episodes per scenario plus unseen spread rates).** Scouts report fire clusters from the team's shared memory instead of one visible tile, and MAPPO's critics read a privileged global state. This is the largest gain since the wait-step fix: three-fire containment 19% -> 50% at 200k steps (one-tile reports -> `memory_critic`), better on every seed in every scenario, including spread rates never trained on (4.10). Why it works: the extinguishers gain from *knowing* about fires the scouts saw earlier, carried in the messages; a reward pointing at remembered fires only helps where fires start on fixed tiles (4.12). The memory reports need centralized training: with IPPO they make learning unstable (4.11), and with a centralized critic no single privileged input carries the gain, because the reports already hold most of it (4.13). Intent messages ("I'm going to this fire, ETA N", hand-coded or learned) do not make extinguishers split (4.14); measured on the true fire, the team already attends as many fires as the oracle on two fires, and on three fires attended fires barely move while containment varies widely. What does help three fires is more training: 1.5x the budget adds +17 points (50% -> 67%), while shifting the same budget toward three fires does not (4.15). Open: the 200k results are undertrained; the gap to the oracle on three fires (67% vs 99%) remains.
+
 ## 2. Issues and fixes
 
 ### 2.1 Fire spread too fast: the task was close to unsolvable
@@ -174,7 +176,7 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 - **Cause.** Memoryless actors evaluated by their most likely move: when two moves are close in probability, or when the agent hovers around a learned spot, nothing stops it from undoing its previous step.
 - **Candidate fixes, compared in the memory study (4.7).** (a) Observe the previous move (one-hot of the move made on the agent's last movement turn): the cheapest memory, enough to learn "do not reverse". (b) Recurrent (GRU) actors trained on 16-step sequences, as in recurrent MAPPO; also lets an extinguisher keep acting on a report after the scout moves on, as the proposal planned.
 - **New metric.** Every evaluation now reports the back-and-forth rate per role (share of movement turns that return to the tile left on the previous movement turn), so the effect is measured, not eyeballed.
-- **Memory did not fix it (4.7),** so we diagnosed run 3 directly: 80 evaluation episodes, each extinguisher movement turn classified by what the agent knew (`scripts/diagnose_extinguishers.py`).
+- **Memory did not fix it (4.7),** so we diagnosed run 3 directly: 80 evaluation episodes, each extinguisher movement turn classified by what the agent knew (`studies/diagnostics.py`).
   - Jitter is rare with a fire in the agent's own view (6% of turns) and common when the only information is a scout report 11-15 tiles away (21% back-and-forth, 44% standing still).
   - It is *not* caused by the reports: of 808 reversals, only 4 followed a reported target that moved; 498 happened with the reported fire unchanged, and reports dropped out on only 89 of 3,752 turns.
   - The policy had simply not learned to follow distant reports: even the closest extinguisher moved toward the report on only 36% of its turns.
@@ -335,7 +337,7 @@ Findings:
 
 ### 4.8 Jitter study: wait-step masking and extinguisher coordination
 
-Same settings as the memory study's feedforward arm (MAPPO, 100k-step curriculum `1@0.03,2@0.05,3@0.06,random@0.08`, 25k each, replay 0.3, random spawn, discovery-only spotting), seeds 7 and 8, same 20-episode evaluation suite. Script: `scripts/run_jitter_study.py`. Outputs: `outputs/runs/100k/jitter-study/<arm>_seed<seed>/` (`training.json`, `extinguisher-diagnostics.txt` from `scripts/diagnose_extinguishers.py`), logs in `outputs/logs/100k/jitter-study/`.
+Same settings as the memory study's feedforward arm (MAPPO, 100k-step curriculum `1@0.03,2@0.05,3@0.06,random@0.08`, 25k each, replay 0.3, random spawn, discovery-only spotting), seeds 7 and 8, same 20-episode evaluation suite. Script: `studies/jitter.py`. Outputs: `outputs/runs/100k/jitter-study/<arm>_seed<seed>/` (`training.json`, `extinguisher-diagnostics.txt` from `studies/diagnostics.py`), logs in `outputs/logs/100k/jitter-study/`.
 
 | arm (mean of seeds 7, 8) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 | ext. back-and-forth |
 |---|---|---|---|---|---|
@@ -391,7 +393,7 @@ To firm up before the final report: re-evaluate the existing checkpoints on 100 
 
 ### 4.9 IPPO vs MAPPO on the final settings
 
-IPPO trained on exactly the two best MAPPO arms of 4.8 (same settings, seeds 7 and 8, same 20-episode evaluation suite): `python scripts/run_jitter_study.py --study ippo-study --algorithm ippo --arms mask_cw0.5,coord_cw0.5`. Outputs: `outputs/runs/100k/ippo-study/`, logs in `outputs/logs/100k/ippo-study/`.
+IPPO trained on exactly the two best MAPPO arms of 4.8 (same settings, seeds 7 and 8, same 20-episode evaluation suite): `python -m fighting_fire_together.studies.jitter --study ippo-study --algorithm ippo --arms mask_cw0.5,coord_cw0.5`. Outputs: `outputs/runs/100k/ippo-study/`, logs in `outputs/logs/100k/ippo-study/`.
 
 | setup (mean of seeds 7, 8) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 | training time |
 |---|---|---|---|---|---|
@@ -412,7 +414,7 @@ Findings:
 - **IPPO trains about 15-20% faster** (smaller critic inputs).
 - **No division of labour with IPPO either:** the closest extinguisher heads for a report about as often as the others (rank 0/1/2: 57-76% / 58-80% / 60-85%).
 
-### 4.10 Cluster (meta-map) study: set up, not yet run
+### 4.10 Cluster (meta-map) study: clusters from shared memory help; the global-state critic adds more
 
 Idea (team sketch): scouts report *clusters* of fire (centre and size) instead of one tile; clusters are the extinguishers' targets, so separate clusters can go to separate extinguishers; and once a scout has seen a fire it stays reported, so the scout can move on and search ("it won't need to report it again").
 
@@ -422,14 +424,261 @@ Implemented as separate code so it can be compared before integrating:
 - `global_critic_state` adds a privileged global state (true fire clusters, every agent's position, building states, current reports, time), used only by `mappo_global.py`: MAPPO whose critics read it instead of the concatenated observations (task 6).
 - Core changes are behaviour-preserving hooks (`make_env` variants, `_read_messages`, `report_features`, `global_state`); an earlier checkpoint re-evaluates identically.
 
-Study (`scripts/run_cluster_study.py`): a larger map, size 21 with a 150-step limit (the oracle contains 100/100/95/95% of stages 1/2/3/random, random movement 15/0/0/0%; size 21 with 100 steps leaves even the oracle at 80% on three fires). 200k steps (50k per stage), since 100k is undertrained (teammate's long runs: about 62-72% at 100k, about 94% from 500k on, IPPO about equal to MAPPO). Arms, all with the 4.8 best settings (mask, coverage 0.5, position sharing, per-extinguisher rewards), seeds 7 and 8: `nearest` (current protocol, baseline at the new size), `view`, `memory`, `view_critic`, `memory_critic`. Training speed is about 30-45 ms per step per process on a laptop CPU; a GPU does not help (small networks, CPU-bound simulation).
+Study (`studies/meta_map.py`): a larger map, size 21 with a 150-step limit (the oracle contains 100/100/95/95% of stages 1/2/3/random, random movement 15/0/0/0%; size 21 with 100 steps leaves even the oracle at 80% on three fires). 200k steps (50k per stage), since 100k is undertrained (teammate's long runs: about 62-72% at 100k, about 94% from 500k on, IPPO about equal to MAPPO). Arms, all with the 4.8 best settings (mask, coverage 0.5, position sharing, per-extinguisher rewards): `nearest` (current protocol, baseline at the new size), `view`, `memory`, `view_critic`, `memory_critic`. Training speed is about 30-45 ms per step per process on a laptop CPU; a GPU does not help (small networks, CPU-bound simulation).
+
+**Run (Nov 29, Alliance cluster Nibi).** Seeds 7-11 (five instead of the planned two, at no extra wall time: one Slurm array task per arm and seed, 1 CPU each), 20 test episodes per scenario from seed 10000, final evaluation after 200k steps. Command per task: `python -m fighting_fire_together.studies.meta_map --study cluster-study --arms <arm> --seeds <seed> --no-summary`, then `--study cluster-study --seeds 7,8,9,10,11 --summarize`. Outputs: `outputs/runs/200k/cluster-study/` (`summary.md`, `references.json`, one folder per run with `extinguisher-diagnostics.txt`), logs in `outputs/logs/200k/cluster-study/`. Training time per run: 48-51 min for the global-critic arms, 57-67 min for the others (Nibi cores, all runs in parallel).
+
+| arm (mean ± sd over 5 seeds) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 |
+|---|---|---|---|---|
+| random movement (reference) | 15% | 5% | 0% | 10% |
+| `nearest` (one-tile reports, baseline) | 67 ± 3% | 44 ± 13% | 22 ± 13% | 38 ± 9% |
+| `view` (clusters of what scouts see now) | 73 ± 23% | 43 ± 21% | 18 ± 19% | 35 ± 17% |
+| `memory` (clusters of the shared meta-map) | 89 ± 11% | 74 ± 11% | 43 ± 13% | 44 ± 10% |
+| `view_critic` (`view` + global-state critic) | 91 ± 4% | 59 ± 15% | 38 ± 14% | 46 ± 10% |
+| `memory_critic` (`memory` + global-state critic) | **97 ± 4%** | **80 ± 6%** | **56 ± 12%** | **60 ± 18%** |
+| oracle (reference) | 100% | 100% | 100% | 100% |
+
+Per-seed contained out of 20 (seeds 7/8/9/10/11; scenarios 1@0.03, 2@0.05, 3@0.06, random@0.08):
+
+- `nearest`: 14/13/13/13/14, 7/13/9/6/9, 4/7/7/1/3, 9/6/10/7/6
+- `view`: 13/20/8/15/17, 7/12/2/11/11, 1/2/1/10/4, 5/7/5/13/5
+- `memory`: 18/20/16/15/20, 16/16/12/17/13, 8/13/8/8/6, 8/11/6/10/9
+- `view_critic`: 17/19/18/19/18, 7/13/13/15/11, 5/6/11/10/6, 6/11/10/9/10
+- `memory_critic`: 20/18/20/20/19, 14/16/16/17/17, 12/12/12/7/13, 7/12/15/10/16
+
+Paired differences (same seed, same test episodes), in points, with the number of seeds better/worse:
+
+| comparison | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 |
+|---|---|---|---|---|
+| `memory_critic` − `nearest` | +30 (5/0) | +36 (5/0) | +34 (5/0) | +22 (4/1) |
+| `memory` − `nearest` | +22 (5/0) | +30 (5/0) | +21 (5/0) | +6 (3/2) |
+| `view` − `nearest` | +6 (3/2) | −1 (2/2) | −4 (2/3) | −3 (2/3) |
+| `memory` − `view` | +16 (3/0) | +31 (5/0) | +25 (4/1) | +9 (4/1) |
+| `view_critic` − `view` | +18 (4/1) | +16 (3/0) | +20 (4/0) | +11 (4/1) |
+| `memory_critic` − `memory` | +8 (3/2) | +6 (2/1) | +13 (3/2) | +16 (3/1) |
+
+Task reward follows the same order (`memory_critic` −0.6/−18/−78/−95, `nearest` −19/−79/−181/−168, oracle about 0). Extinguisher back-and-forth: 12-16% with the global-state critic, 16-26% without (random movement 14-16%).
+
+Findings:
+
+- **The meta-map (clusters from shared memory) is what helps, not clustering by itself.** `memory` beats `nearest` on stages 1-3 on every seed (+21 to +30 points); `view`, the same clusters but only of fires in view now, is no better than `nearest` and is the least stable arm (seed sd up to 23 points). Keeping a fire reported after the scout has moved on is the part of the idea that matters.
+- **The global-state critic helps in both report sources**, the first evidence in this project that centralized training with real privileged information pays off (task 6): +11 to +20 points over `view` (mostly 4 of 5 seeds) and +6 to +16 over `memory` (smaller, mixed per seed: within noise on its own). It also lowers back-and-forth and trains about 20% faster.
+- **Best setup: `memory_critic`**, ahead of the baseline on every scenario on 5 of 5 seeds for stages 1-3 (4 of 5 on random starts), and the only arm whose stage-2 result is tight (80 ± 6%).
+- **Still no division of labour.** Pooled over seeds, the closest extinguisher heads for a report about as often as its teammates in every arm (`memory_critic`: rank 0/1/2 move toward the report on 65/68/66% of turns; `nearest`: 61/57/52%). Clusters as targets did not, by themselves, make extinguishers split between fires.
+- **Absolute level.** The larger map is harder: the best arm is far from the oracle on three fires and random starts (56% and 60% vs 100%), and 200k steps is still short of the plateau seen in longer runs, so these are comparisons at a fixed budget, not final performance.
+
+Reliability: five seeds and 20 episodes per scenario (100 test episodes per arm and scenario in total). With seed sd of 10-20 points, a difference in means is only credible above about 15 points and when it holds on most seeds; the `memory` and `memory_critic` gains over `nearest` on stages 1-3 meet both (5 of 5 seeds, +21 to +36), while `memory_critic` vs `memory` and every random-start difference except `memory_critic` vs `nearest` do not. The cluster arms change both the messages and the extinguishers' coverage targets (clusters weighted by size), so this study cannot say which of the two causes the gain (4.12 separates them). IPPO on the same settings: 4.11.
+
+**Re-evaluation on a larger, fresh test set.** The training-time evaluation above uses the curriculum scenarios themselves: stages 1-3 have fixed ignition tiles and every stage has the same fixed building layout, so test episodes differ from training only in agent start tiles, spread randomness, and (random stage) the ignition tile. It measures the trained task on new episodes, not generalization. `studies/reevaluation.py` replays every final checkpoint on 100 episodes per scenario from seed 20000 (never used before) and on three held-out scenarios with spread rates no stage was trained on (2@0.08, 3@0.08, random@0.10). Output: `outputs/runs/200k/reevaluation/summary.md` (per-seed counts out of 100 and all paired differences).
+
+| study (mean ± sd over 5 seeds) | 1 fire, 0.03 (trained) | 2 fires, 0.05 (trained) | 3 fires, 0.06 (trained) | random tile, 0.08 (trained) | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random tile, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| random movement | 30% | 3% | 1% | 14% | 2% | 0% | 10% |
+| `nearest` | 69 ± 8% | 44 ± 13% | 19 ± 7% | 42 ± 7% | 18 ± 7% | 8 ± 2% | 33 ± 8% |
+| `view` | 75 ± 19% | 50 ± 12% | 20 ± 10% | 41 ± 11% | 22 ± 10% | 10 ± 5% | 35 ± 8% |
+| `memory` | 93 ± 4% | 72 ± 9% | 40 ± 8% | 58 ± 6% | 37 ± 8% | 19 ± 6% | 45 ± 8% |
+| `view_critic` | 91 ± 3% | 68 ± 7% | 41 ± 11% | 57 ± 8% | 33 ± 8% | 19 ± 5% | 47 ± 5% |
+| `memory_critic` | **98 ± 2%** | **84 ± 3%** | **50 ± 12%** | **69 ± 6%** | **44 ± 7%** | **24 ± 8%** | **52 ± 9%** |
+| oracle | 100% | 100% | 99% | 100% | 95% | 95% | 97% |
+
+Paired differences (points, mean ± 95% CI over the 5 seeds; seeds better/worse; **bold** = CI excludes 0):
+
+| comparison | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| `memory_critic` − `nearest` | **+29 ± 9** (5/0) | **+41 ± 16** (5/0) | **+31 ± 14** (5/0) | **+28 ± 6** (5/0) | **+26 ± 10** (5/0) | **+16 ± 9** (5/0) | **+19 ± 4** (5/0) |
+| `memory` − `nearest` | **+24 ± 15** (5/0) | **+28 ± 22** (5/0) | **+21 ± 15** (5/0) | **+17 ± 15** (5/0) | **+19 ± 18** (5/0) | **+11 ± 9** (5/0) | +12 ± 14 (5/0) |
+| `view` − `nearest` | +5 ± 27 (4/1) | +6 ± 15 (3/2) | +1 ± 19 (2/3) | −1 ± 19 (1/4) | +4 ± 17 (2/3) | +2 ± 9 (3/2) | +2 ± 18 (3/2) |
+| `memory` − `view` | +19 ± 28 (5/0) | **+22 ± 12** (5/0) | **+20 ± 15** (5/0) | **+18 ± 17** (4/0) | +16 ± 17 (5/0) | +9 ± 12 (4/1) | +10 ± 16 (4/1) |
+| `view_critic` − `view` | +16 ± 25 (4/1) | **+18 ± 12** (5/0) | **+21 ± 12** (5/0) | **+16 ± 10** (5/0) | **+11 ± 3** (5/0) | **+9 ± 6** (5/0) | **+12 ± 10** (5/0) |
+| `memory_critic` − `memory` | +5 ± 7 (5/0) | **+12 ± 11** (5/0) | +10 ± 25 (3/2) | **+11 ± 11** (5/0) | +6 ± 17 (2/1) | +5 ± 17 (2/3) | +7 ± 14 (4/1) |
+| `memory_critic` − `view_critic` | **+7 ± 3** (5/0) | **+17 ± 10** (5/0) | +9 ± 29 (3/2) | **+13 ± 12** (4/0) | +11 ± 15 (4/1) | +5 ± 13 (4/1) | +6 ± 16 (3/2) |
+
+Re-evaluation findings:
+
+- **The 4.10 ranking holds on 5x more, fresh test episodes**, and the per-arm numbers moved by only a few points (`memory_critic` 97/80/56/60% at training time vs 98/84/50/69% now). The training-time evaluation was therefore not lucky; seed-to-seed spread, not the test set, is now the main uncertainty.
+- **The gains carry over to unseen spread rates.** `memory_critic` beats `nearest` on all three held-out scenarios on every seed (+16 to +26), with every CI excluding 0. Everything gets harder at faster spread (even the oracle drops to 95%), but the ranking is the same.
+- **The global-state critic is the most reliable single effect**: `view_critic` − `view` is significant on six of seven scenarios, all on 5 of 5 seeds. On top of memory clusters it is smaller (`memory_critic` − `memory`: significant on two trained scenarios only).
+- **`memory_critic` vs `view_critic`**: significant on 1 fire, 2 fires, and random@0.08; ahead but within noise on 3 fires and on the unseen scenarios. Say "best setup", not "significantly better than `view_critic` everywhere".
+
+### 4.11 IPPO on the meta-map: memory clusters do not help independent learners
+
+Question: is the 4.10 gain a communication effect that also helps IPPO (local critics only), and does the best centralized setup now beat IPPO? Script: `python -m fighting_fire_together.studies.meta_map --study ippo-cluster-study` (the 4.10 settings; only the learner changes). Arms `ippo_nearest`, `ippo_memory`, seeds 7-11, 200k steps, re-evaluated exactly like 4.10. Outputs: `outputs/runs/200k/ippo-cluster-study/`, `outputs/runs/200k/reevaluation/summary.md`. Training time about 1 h per run on Nibi.
+
+| study (mean ± sd over 5 seeds, 100 episodes each) | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| `ippo_nearest` | 75 ± 18% | 43 ± 17% | 20 ± 16% | 46 ± 11% | 24 ± 12% | 9 ± 7% | 36 ± 12% |
+| `ippo_memory` | 55 ± 32% | 34 ± 35% | 16 ± 19% | 34 ± 21% | 17 ± 18% | 9 ± 11% | 27 ± 16% |
+| `nearest` (MAPPO, 4.10) | 69 ± 8% | 44 ± 13% | 19 ± 7% | 42 ± 7% | 18 ± 7% | 8 ± 2% | 33 ± 8% |
+| `memory` (MAPPO, 4.10) | 93 ± 4% | 72 ± 9% | 40 ± 8% | 58 ± 6% | 37 ± 8% | 19 ± 6% | 45 ± 8% |
+| `memory_critic` (4.10) | 98 ± 2% | 84 ± 3% | 50 ± 12% | 69 ± 6% | 44 ± 7% | 24 ± 8% | 52 ± 9% |
+
+Per-seed contained out of 100 (seeds 7/8/9/10/11): `ippo_memory` 41/96/26/81/31, 17/85/9/54/4, 5/41/3/32/1, 28/66/15/43/18 (trained scenarios in table order); `ippo_nearest` 84/80/95/51/63, 47/59/58/21/31, 7/37/38/6/14, 35/59/55/37/45.
+
+Training-time evaluations (20 episodes, 1 fire/2/3/random at 50k/100k/150k/200k) show how `ippo_memory` fails: seeds 8 and 10 learn steadily (seed 8 ends at 100/85/55/50%); seeds 7 and 9 learn and then collapse late (seed 7: 85/50/10/15% at 100k, 35/5/10/25% at 200k); seed 11 never gets off the ground (20/0/0/10% at 100k).
+
+Findings:
+
+- **Without centralized training, memory clusters do not help.** `ippo_memory` − `ippo_nearest` is negative on every scenario (−1 to −20 points, 2 seeds better, 3 worse), within its very wide noise. The meta-map's benefit in 4.10 is therefore not a pure communication effect: it needs a critic that sees more than one agent's view.
+- **The problem is training stability, not a ceiling.** The best `ippo_memory` seed (8) is as good as the MAPPO memory arms (96/85/41/66 of 100), but 3 of 5 seeds collapse or never learn, giving the largest seed spread of any arm (sd up to 35 points). A plausible reason, not tested: with memory targets, each extinguisher's coverage reward depends on remembered fires anywhere on the map, which its local critic cannot predict well, so advantage estimates are noisy; MAPPO's critics (concatenated observations, or the global state) see the reports of the whole team.
+- **`memory_critic` beats `ippo_memory` in every scenario** (on 5 of 5 seeds for three trained scenarios, 4 of 5 elsewhere; +15 to +51 points), but IPPO's spread makes most CIs include 0; against the stable `ippo_nearest` the comparison is cleaner (4.10 `memory_critic` vs `nearest`, and `nearest` ≈ `ippo_nearest`).
+- **IPPO and MAPPO stay tied on one-tile reports** (`nearest` − `ippo_nearest`: −6 to 0 points, mixed seeds), as in 4.9. Centralized training only pays off once the messages carry persistent, team-level information.
+
+### 4.12 Messages vs targets: either half recovers most of the memory gain; random starts need the messages
+
+Question: in 4.10, `report_source` set two things at once, what scouts broadcast (an observation) and which fires the extinguishers' coverage reward targets (reward shaping). Which one causes the memory gain? A new `target_source` option in `clustering.py` (default: same as `report_source`, so earlier runs are unchanged) separates them. 2x2 on the best 4.10 setup (MAPPO with the global-state critic), seeds 7-11, 200k steps, re-evaluated like 4.10. Script: `python -m fighting_fire_together.studies.meta_map --study source-study`; outputs `outputs/runs/200k/source-study/` and the combined `outputs/runs/200k/reevaluation/summary.md`. Training 49-62 min per run on Nibi.
+
+| study (mean ± sd over 5 seeds, 100 episodes each) | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| view messages + view targets (`view_critic`, 4.10) | 91 ± 3% | 68 ± 7% | 41 ± 11% | 57 ± 8% | 33 ± 8% | 19 ± 5% | 47 ± 5% |
+| view messages + memory targets (`msg_view_tgt_memory`) | 96 ± 5% | 82 ± 13% | 53 ± 10% | 61 ± 9% | 46 ± 13% | 25 ± 6% | 47 ± 7% |
+| memory messages + view targets (`msg_memory_tgt_view`) | 98 ± 2% | 83 ± 10% | **57 ± 7%** | **72 ± 7%** | 45 ± 9% | **27 ± 7%** | **55 ± 8%** |
+| memory messages + memory targets (`memory_critic`, 4.10) | 98 ± 2% | 84 ± 3% | 50 ± 12% | 69 ± 6% | 44 ± 7% | 24 ± 8% | 52 ± 9% |
+
+Per-seed contained out of 100 (seeds 7/8/9/10/11): `msg_memory_tgt_view` 99/100/100/95/96, 91/91/87/69/76, 63/64/55/50/51, 79/79/71/63/70, 55/50/51/33/38, 35/31/26/29/16, 59/65/55/43/52; `msg_view_tgt_memory` 99/99/98/88/95, 81/90/90/59/89, 54/59/58/36/57, 53/73/69/54/57, 48/50/60/24/49, 28/29/31/18/21, 39/55/49/42/51 (scenarios in table order).
+
+Paired differences (points, mean ± 95% CI; seeds better/worse; **bold** = CI excludes 0):
+
+| comparison | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| memory messages only − `view_critic` | **+7 ± 6** (5/0) | +15 ± 22 (4/1) | +16 ± 20 (4/1) | +16 ± 19 (4/1) | +13 ± 24 (4/1) | +8 ± 15 (4/1) | +8 ± 14 (4/1) |
+| memory targets only − `view_critic` | +5 ± 9 (4/1) | +14 ± 26 (4/1) | +12 ± 25 (4/1) | +5 ± 13 (4/1) | +13 ± 28 (4/1) | +6 ± 13 (3/1) | +0 ± 9 (3/2) |
+| `memory_critic` − memory messages only | +0 ± 4 (1/2) | +2 ± 17 (2/3) | −6 ± 21 (1/4) | −3 ± 12 (2/3) | −2 ± 21 (2/3) | −3 ± 21 (2/3) | −2 ± 17 (2/3) |
+| `memory_critic` − memory targets only | +2 ± 7 (3/1) | +3 ± 20 (2/3) | −2 ± 14 (2/3) | +8 ± 11 (4/0) | −3 ± 22 (2/3) | −1 ± 13 (1/4) | +5 ± 10 (4/1) |
+
+Findings:
+
+- **Memory messages alone are enough.** Adding memory targets on top changes nothing (`memory_critic` − memory messages only: −6 to +2 points, mixed seeds). Memory messages with view targets is numerically the best arm on four of seven scenarios (3 fires, random@0.08, and two of the three unseen ones; on 2 fires at 0.08 the targets-only arm is 1 point higher), so it is at least as good as the full `memory_critic`.
+- **Memory targets alone also recover most of the gain on the fixed-ignition stages** (1-3 fires: 96/82/53% vs `memory_critic` 98/84/50%), so the two halves are not additive: each one alone captures most of the effect, and combining them adds nothing.
+- **But on random ignitions, the targets-only arm falls behind**: 61% vs 72% (memory messages only) and 69% (`memory_critic`) at random@0.08, and no gain at all over `view_critic` at random@0.10 (+0 ± 9). `memory_critic` beats it on random@0.08 on 4 of 4 differing seeds. A consistent explanation: in stages 1-3 the fires always start on the same tiles, so a reward that points at remembered fires can teach extinguishers *where fires usually are* without telling them anything; when the fire can start anywhere, only messages carry where it is. The pattern is consistent across seeds but each difference is within the 95% CI, so this is the best-supported reading, not a significance result.
+- **What it means for "why memory helps":** the gain comes from extinguishers *knowing* about fires the scouts saw earlier. The reward-only route works only where fire locations are predictable, which the curriculum stages are and real wildfires are not. For the report: persistence of information in the messages is the mechanism; the reward-shaping half is mostly redundant.
+- **Division of labour is unchanged** in every corner (closest vs other extinguishers heading to a report: 61-71% vs 64-74%).
+- **Spread:** both new arms have one weaker seed (seed 10), so most differences against `view_critic` stay within the CI despite 4 of 5 seeds agreeing.
+
+### 4.13 Critic ablation: no single part of the global state carries the critic's gain
+
+Question: 4.10 showed the global-state critic helps (`view_critic` − `view`: +11 to +21 points; `memory_critic` − `memory`: +5 to +12). Which part of the privileged state does the critic use: the true fire locations or every agent's position? `global_state_drop` (in `clustering.py`) zeroes named parts of the global state, keeping its size, so only the information changes. Arms on `memory_critic`: `critic_no_fires` (no true fire clusters, no burning fraction) and `critic_no_positions` (no agent positions); the rest of the state (building states, the broadcast reports, time) is kept. Seeds 7-11, 200k steps, re-evaluated like 4.10. Script: `python -m fighting_fire_together.studies.meta_map --study critic-ablation`. Training 48-53 min per run on Nibi.
+
+| study (mean ± sd over 5 seeds, 100 episodes each) | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| `memory` (critic on concatenated observations) | 93 ± 4% | 72 ± 9% | 40 ± 8% | 58 ± 6% | 37 ± 8% | 19 ± 6% | 45 ± 8% |
+| `critic_no_fires` | 93 ± 6% | 76 ± 12% | 50 ± 8% | 67 ± 7% | 42 ± 10% | 21 ± 7% | 52 ± 6% |
+| `critic_no_positions` | 95 ± 4% | 86 ± 6% | 56 ± 14% | 72 ± 5% | 45 ± 10% | 28 ± 9% | 53 ± 6% |
+| `memory_critic` (full global state) | 98 ± 2% | 84 ± 3% | 50 ± 12% | 69 ± 6% | 44 ± 7% | 24 ± 8% | 52 ± 9% |
+
+Per-seed contained out of 100 (seeds 7/8/9/10/11, scenarios in table order): `critic_no_fires` 96/83/98/91/97, 83/67/88/60/81, 58/49/40/46/59, 65/63/73/58/74, 52/32/51/32/44, 18/22/17/15/33, 53/48/56/44/59; `critic_no_positions` 96/99/89/95/98, 88/79/81/94/86, 51/35/60/71/65, 76/63/75/72/73, 37/35/42/57/55, 25/14/32/35/35, 51/43/60/54/56.
+
+Paired differences (points, mean ± 95% CI over seeds; seeds better/worse): `memory_critic` − `critic_no_fires` +5 ± 10 (3/1), +9 ± 19 (3/2), +0 ± 16, +3 ± 10, +1 ± 19, +3 ± 7 (3/0), +0 ± 9; `memory_critic` − `critic_no_positions` +3 ± 7, −1 ± 8, −6 ± 25, −2 ± 14, −2 ± 12, −4 ± 16, −0 ± 14. None excludes 0. Against the concatenated-observation critic: `critic_no_positions` − `memory` +2 to +16 (2 fires: +14 ± 12, significant, 4/0 seeds), `critic_no_fires` − `memory` 0 to +10 (none significant).
+
+Findings:
+
+- **Neither part is necessary on its own.** Removing the agent positions changes nothing (−6 to +3 points against the full state, mixed seeds). Removing the true fire locations costs at most a few points (0 to +9 in favour of the full state, never significant); `critic_no_fires` sits between `memory` and `memory_critic` on most scenarios.
+- **The likely reason is redundancy, not that the critic ignores the state.** The ablated states still contain the broadcast reports, which with memory reports are clusters of the fires the team knows about, so removing the true fire clusters removes only what the team does not know yet. The critic can also infer where fire is from building states and time. So this ablation says the critic's value is not tied to any single input; it does not show the global state is useless (4.10: it helps by +5 to +21 points).
+- **An early hint did not hold.** At 100k steps (training-time evaluation, 20 episodes), `critic_no_fires` was at the level of `memory` (2 fires: 54% vs 52%; `memory_critic` 77%), suggesting the true fire locations speed up learning; by 200k it had caught up on most scenarios. With 20-episode evaluations and 4 seeds at that point, this is a hint at most.
+- **Division of labour unchanged** (closest vs other extinguishers heading to a report: 59-65% vs 64-72%).
+- **For the report:** the global-state critic's benefit (4.10) does not come from one privileged input; the information it adds overlaps with what the memory reports already carry. A cleaner test would remove the reports from the global state as well (not run).
+
+### 4.14 Intent messages: "I'm going to this fire, ETA N" does not make extinguishers split
+
+Question (team idea, after dropping a dispatch approach because of its real-world weaknesses: a central coordinator is a single point of failure and needs global communication): if extinguishers announce which reported fire cluster they are heading for and how long it will take, can each one decide whether to support a fire or spread out? Implemented as separate code (`intent.py`, variant `"intent"`, on top of `memory_critic`; rewards unchanged). Each extinguisher observes, per reported cluster: how many teammates are heading there, the best teammate's ETA, its own ETA, and whether it is heading there itself. ETA = 2 x moves until the cluster is in its 3x3 square (extinguishers move every other step) + 2 x ceil(cluster size / 9). Two arms differ only in how the announcement is chosen: `intent_movement` (hand-coded: the cluster its last move approached most) and `intent_learned` (the policy chooses it; its action is move x announcement, 20 choices instead of 5, with unreported clusters masked out). Seeds 7-11, 200k steps, re-evaluated like 4.10, and the separation metric below. Script: `python -m fighting_fire_together.studies.meta_map --study intent-study`. Training 44-48 min (`intent_movement`) and 52-58 min (`intent_learned`) per run.
+
+**Separation metric** (`studies/separation.py`): 50 episodes per multi-fire scenario (2@0.05, 3@0.06 trained; 2@0.08, 3@0.08 unseen) from seed 20000; at every step with at least two true fire clusters (radius 2), *attended* = share of clusters with an extinguisher within 2 moves of having it in its 3x3 square. Random movement scores 14-16%, the oracle 37-50%. A second measure, *spread* (distinct clusters that are some extinguisher's closest), turned out uninformative: random movement scores 86-90%, as high as any model, because scattered agents are automatically closest to different clusters; reported in `outputs/runs/200k/separation/summary.md` but not used. Measured on the true fire, not each arm's reports, so all arms are scored alike.
+
+Containment (mean ± sd over 5 seeds, 100 episodes each):
+
+| study | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) |
+|---|---|---|---|---|---|---|---|
+| `memory_critic` (no intents) | 98 ± 2% | 84 ± 3% | 50 ± 12% | 69 ± 6% | 44 ± 7% | 24 ± 8% | 52 ± 9% |
+| `intent_movement` | 96 ± 4% | 85 ± 10% | 56 ± 11% | 71 ± 9% | 47 ± 8% | 27 ± 6% | 54 ± 9% |
+| `intent_learned` | 85 ± 9% | 57 ± 18% | 28 ± 14% | 49 ± 7% | 22 ± 12% | 10 ± 6% | 37 ± 8% |
+
+Attended fires (mean ± sd over 5 seeds):
+
+| study | 2 fires, 0.05 | 3 fires, 0.06 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) |
+|---|---|---|---|---|
+| random movement | 14% | 16% | 16% | 16% |
+| `nearest` (one-tile reports, 4.10) | 26 ± 2% | 27 ± 2% | 26 ± 2% | 25 ± 2% |
+| `memory_critic` | 37 ± 2% | 36 ± 3% | 33 ± 2% | 30 ± 2% |
+| `intent_movement` | 39 ± 3% | 37 ± 3% | 33 ± 1% | 31 ± 2% |
+| `intent_learned` | 39 ± 4% | 33 ± 3% | 32 ± 3% | 29 ± 3% |
+| oracle | 37% | 46% | 44% | 50% |
+
+Per-seed contained out of 100 (seeds 7/8/9/10/11, table order): `intent_movement` 96/96/99/89/98, 86/83/92/69/93, 55/43/69/47/66, 74/57/80/67/76, 51/38/54/39/55, 30/19/34/26/24, 56/41/65/49/57; `intent_learned` 85/83/88/73/97, 71/35/54/46/80, 33/16/16/27/49, 51/47/47/41/60, 26/8/19/17/41, 16/5/5/7/16, 43/32/32/30/49.
+
+Paired differences (mean ± 95% CI over seeds; seeds better/worse; * = CI excludes 0):
+
+- Contained, `intent_movement` − `memory_critic`: −2 ± 7, +0 ± 15, +6 ± 15, +1 ± 17, +4 ± 14, +3 ± 14, +1 ± 16 (none significant).
+- Contained, `intent_learned` − `memory_critic`: −13 ± 14 (1/4), −27 ± 26* (0/5), −22 ± 17* (0/5), −20 ± 10* (0/5), −21 ± 14* (0/5), −14 ± 13* (0/5), −15 ± 11* (0/5).
+- Attended, `intent_movement` − `memory_critic`: +1.6 ± 2.7, +0.9 ± 3.7, −0.1 ± 1.2, +1.5 ± 3.2 points (none significant).
+- Attended, `intent_learned` − `memory_critic`: +1.5 ± 3.4, −3.0 ± 1.7* (0/5), −1.0 ± 3.8, −0.9 ± 2.9.
+- For scale, attended `memory_critic` − `nearest`: +5 to +11 points, significant on all four scenarios, 5/5 seeds: the measure does detect real differences.
+
+Findings:
+
+- **Hand-coded intents change nothing.** `intent_movement` matches `memory_critic` on containment (−2 to +6 points, none significant) and on attended fires (−0.1 to +1.6 points). The extinguishers receive the information but do not act on it differently; the closest extinguisher still heads for a report no more often than the others (63/63/58% for ranks 0/1/2, vs 65/68/66% without intents).
+- **Learned intents make things worse, consistently.** `intent_learned` is worse than `memory_critic` on every seed in six of seven scenarios (−13 to −27 points). Its training curves are still rising at 200k (e.g. seed 9: 35/5/0/15% at 100k, 100/55/5/50% at 200k, training-time evaluation): with the move and the announcement in one action, the extinguishers' action space grows from 5 to 20 choices, which slows learning, and nothing rewards an announcement for being honest, so the messages need not mean anything. At this budget it is undertrained, not shown to fail.
+- **Splitting is closer to the oracle than it looked.** On two fires at the trained rate, `memory_critic` already attends as many clusters as the oracle (37% vs 37%). The gap is on three fires (30-36% vs 46-50%) and at faster spread, where three extinguishers cannot cover every cluster anyway. "All on one" (every extinguisher closest to the same cluster) is *higher* for the oracle (18-24%) than for any model (4-18%): converging is sometimes the right call.
+- **What it means.** The earlier diagnostic (no rank-0 preference) undersold division of labour: measured on the true fire, the trained teams already attend about as many fires as the oracle on two fires, and the meta-map (`memory_critic` vs `nearest`) is what raised attendance (+5 to +11 points). Telling extinguishers about each other's intents adds nothing on top. The remaining gap is on three simultaneous fires (attended 30-36% vs the oracle's 46-50%; contained 50% vs 99%). It is not a capacity limit: the oracle has the same three extinguishers that move every other step. It knows every fire and acts on it, so the gap is in what the learners do with the information they have, not in the information itself (intents added none).
+- **Not tested:** rewarding honest announcements, longer training for `intent_learned`, or more extinguishers than fires.
+
+### 4.15 Work splitting on three fires: more training helps, rebalancing the curriculum does not
+
+**Diagnostic first (existing 200k models, `studies/separation.py`, 50 episodes per multi-fire scenario).** Two new measures, on steps with at least one fire cluster that no extinguisher is within 2 moves of: *doubled* = share of steps on which two or more extinguishers work the same cluster; *away* = share of extinguishers within 2 moves of no cluster at all.
+
+| steps with an unattended cluster | 2 fires, 0.05 | 3 fires, 0.06 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) |
+|---|---|---|---|---|
+| doubled, `memory_critic` | 8 ± 1% | 10 ± 1% | 11 ± 2% | 11 ± 1% |
+| doubled, `nearest` | 6 ± 1% | 6 ± 2% | 7 ± 1% | 7 ± 1% |
+| doubled, oracle | 10% | 16% | 18% | 18% |
+| away, `memory_critic` | 64 ± 3% | 45 ± 4% | 33 ± 2% | 30 ± 1% |
+| away, oracle | 78% | 60% | 53% | 48% |
+
+The oracle, which contains 99% of three-fire episodes, doubles up *more* and is away from every cluster *more* often than the learners. So piling on is not the failure (finishing one fire quickly before moving on can beat splitting thinly), and these per-step measures cannot diagnose a policy on their own: each policy reaches different states (the oracle meets small, early fires; the learners meet fires that have already spread). Attended fires remains the one measure on which the oracle clearly leads on three fires (46-50% vs 30-36%). Consequence: the planned unique-suppression credit (`suppression_credit` in `env.py`, which rewards tiles only one extinguisher clears) was not trained, since it would push against doubling up; the option and its test are kept.
+
+**Study.** Three fires get a quarter of the 200k curriculum, all on fixed ignition tiles. At 1.5x the budget (300k; a 200k comparison would confound budget and curriculum, so the control is retrained at 300k), two arms on `memory_critic`, seeds 7-11: `memory_critic` (control: the default curriculum scaled, 75k per stage) and `rebalanced` (1 fire 45k, 2 fires 60k, 3 fires on the fixed tiles 75k, 3 fires at random tiles 75k, random start 45k: half the budget on three fires, no scenario below 45k). New fire stages `random2`/`random3` (N fires at random tiles; `random` is unchanged). Re-evaluation adds three fires at random tiles at spread 0.06 (a layout no earlier arm trained on). Script: `python -m fighting_fire_together.studies.meta_map --study work-splitting`; outputs `outputs/runs/300k/work-splitting/`, `outputs/runs/300k/reevaluation/`, `outputs/runs/300k/separation/`. Training 67-73 min (control) and 74-77 min (`rebalanced`) per run on Nibi. Two further arms with the suppression credit were planned and dropped after the diagnostic.
+
+Contained (mean ± sd over 5 seeds, 100 episodes per scenario from seed 20000):
+
+| study | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 (unseen) | 3 fires, 0.08 (unseen) | random, 0.10 (unseen) | 3 fires at random tiles, 0.06 |
+|---|---|---|---|---|---|---|---|---|
+| `memory_critic`, 200k (4.10) | 98 ± 2% | 84 ± 3% | 50 ± 12% | 69 ± 6% | 44 ± 7% | 24 ± 8% | 52 ± 9% | - |
+| `memory_critic`, 300k (control) | 98 ± 1% | 92 ± 2% | 67 ± 4% | 78 ± 3% | 60 ± 6% | 36 ± 6% | 61 ± 5% | 50 ± 4% |
+| `rebalanced`, 300k | 98 ± 2% | 88 ± 9% | 64 ± 9% | 78 ± 9% | 51 ± 14% | 30 ± 7% | 61 ± 9% | 46 ± 6% |
+| random movement | 30% | 3% | 1% | 14% | 2% | 0% | 10% | 0% |
+| oracle | 100% | 100% | 99% | 100% | 95% | 95% | 97% | 100% |
+
+The last column is a layout no earlier arm and not the control trained on; `rebalanced` trained on it for 75k steps. Per-seed contained out of 100 (seeds 7/8/9/10/11, table order): control 99/97/99/99/98, 92/90/95/93/89, 64/66/75/67/65, 73/77/80/82/77, 54/56/69/61/60, 29/31/43/36/40, 59/58/64/68/56, 50/47/53/56/46; `rebalanced` 99/99/95/100/96, 93/94/73/91/88, 67/76/53/64/58, 86/83/63/83/74, 61/66/32/55/43, 36/36/21/32/26, 72/65/52/64/50, 42/54/38/46/48.
+
+Paired differences (points, mean ± 95% CI over seeds; seeds better/worse; * = CI excludes 0). Same seeds and test episodes across budgets, so the 300k-vs-200k pairs are paired too:
+
+| comparison | 1 fire, 0.03 | 2 fires, 0.05 | 3 fires, 0.06 | random, 0.08 | 2 fires, 0.08 | 3 fires, 0.08 | random, 0.10 | 3 fires, random tiles |
+|---|---|---|---|---|---|---|---|---|
+| `rebalanced` − control (300k) | −1 ± 3 (2/2) | −4 ± 15 (2/3) | −4 ± 17 (2/3) | −0 ± 16 (3/2) | −9 ± 27 (2/3) | −6 ± 18 (2/3) | −0 ± 14 (2/3) | −5 ± 13 (2/3) |
+| control 300k − `memory_critic` 200k | +0 ± 3 (2/2) | +7 ± 6* (5/0) | +17 ± 16* (4/1) | +8 ± 8 (5/0) | +16 ± 12* (5/0) | +12 ± 8* (5/0) | +9 ± 15 (4/1) | - |
+
+Attended fires (separation metric, mean ± sd over seeds; oracle in brackets): control 38/37/35/33/31% and `rebalanced` 38/38/34/32/31% on 2 fires 0.05 / 3 fires 0.06 / 2 fires 0.08 / 3 fires 0.08 / 3 fires at random tiles (oracle 37/46/44/50/42%); `memory_critic` at 200k 37/36/33/30%.
+
+Training-time evaluations (20 episodes, mean over seeds, at the end of each stage): the control's three-fire containment rose 12% (75k) -> 52% (150k) -> 66% (225k) -> 74% (300k), still climbing; `rebalanced` reached 57% at 105k but levelled off from 180k (70%, 70%, 68%). Random-tile three fires, which only `rebalanced` trained on: 35% (105k), 45%, 52%, 52%.
+
+Findings:
+
+- **Spending more of the budget on three fires does not help.** `rebalanced` is within noise of the control everywhere (−9 to −0 points, never more than 3 of 5 seeds better), including on three fires at random tiles, the layout it trained on for 75k steps and the control never saw (46% vs 50%). It learns three fires sooner (57% at 105k) but levels off lower, plausibly because its other scenarios get fewer steps and its three-fire experience is split across two layouts; with 20-episode training-time evaluations this is a hint, not a result.
+- **More training does help, a lot.** The same setup with 1.5x the budget (300k vs 200k, same curriculum proportions) gains on every multi-fire scenario: +17 points on three fires (50% -> 67%), +16 and +12 on two and three fires at the unseen faster spread, significant on four of seven scenarios and better on 4-5 of 5 seeds. Containment of three fires was still rising at 300k. 200k was undertrained for three fires; the best next lever is budget (or sample efficiency, e.g. a shared network per role), not the curriculum split.
+- **Three fires at random tiles are harder than the fixed three-fire stage** (control: 50% vs 67% at the same spread), so part of the fixed-stage skill is tied to the fixed layout. Training on random tiles did not close that gap at this budget.
+- **Splitting barely moves; containment does.** Across the memory-report MAPPO arms of 4.10-4.15 (every arm with the meta-map and a centralized critic), attended fires on three fires stay at 28-38% (oracle 46-50%), while three-fire containment ranges from 28% to 67%. More training raised three-fire containment by 17 points with attended fires up only 1-3 points. So the gains come from *how well* extinguishers fight the fires they reach (speed, sequencing, finishing a fire before moving on), not from spreading over more fires; the earlier diagnostic points the same way (the oracle piles on more, not less). The remaining gap to the oracle (67% vs 99% on three fires) is therefore not primarily a division-of-labour problem in the "split over more fires" sense.
+- **For the report:** the meta-map setup is still undertrained at 200k; division of labour, measured as attending separate fires, saturates early and is not the bottleneck; more experience, not a different mix of experience, is what improves three-fire performance.
 
 ## 5. Open work
 
-- **Division of labour between extinguishers (2.17).** Measure it where it matters (two separate reports at once), then try a stronger per-agent signal (larger coverage weight under `agent_coverage`, or reporting fire clusters so "this patch needs two" is explicit; ties into the meta-map).
+- **Division of labour between extinguishers (2.17).** Measured (4.14, attended fires on the true fire): `memory_critic` already attends as many fires as the oracle on two fires; intent messages (hand-coded or learned) add nothing; the remaining gap is on three fires, and the oracle (same team) shows it is learnable. Open: see the proposals in section 5.
+- **Proposals to improve division of labour (from 4.13-4.14).** Status after 4.15: the diagnostic (5) showed piling on is not the failure, so the suppression credit (1) was not trained; the rebalanced curriculum (2) did not help; more training did. Remaining: (3) shared network per role for sample efficiency, and (4) if learned intents are revisited. The evidence: extra information does not help (intents, critic ablation), two fires are already at oracle attendance, and the three-fire gap is learnable (the oracle uses the same team). So the levers are credit assignment and training signal, not more messages.
+  1. *Credit for unique suppression*: each extinguisher is rewarded for burning tiles that only its own 3x3 square clears; doubling up on one fire earns nothing extra while another burns. A difference reward on the task itself, beside the existing difference coverage reward (`agent_coverage`), whose weight (0.5) could also be raised.
+  2. *Train on what is hard*: more curriculum steps on two and three fires, and multi-fire stages with random ignition tiles instead of fixed ones, so splitting cannot be memorised (this also removes the near-ignition starts that flatter evaluation).
+  3. *One shared network per role* (with an agent-id input): three times the experience per update for the extinguisher policy, the proposal's "one network per role".
+  4. *If learned intents are revisited*: a separate announcement output instead of 20 combined actions, and a small reward when the extinguisher moves toward what it announced, so announcements mean something.
+  5. *Diagnose first (cheap)*: on existing models, measure how often two extinguishers clear the same fire while another cluster is unattended, to confirm doubling-up is the failure on three fires.
 - **Third seed** for the mask and coordination arms before final claims; combine with recurrent actors (4.7).
 
-- **Meta-map / global critic state (task 6).** Implemented as a separate study (4.10); run it, then integrate the better report source into the core environment.
+- **Meta-map / global critic state (task 6).** Done (4.10, 4.11; 5 seeds, re-evaluated on 100 episodes and unseen spread rates): memory clusters plus the global-state critic is best, and the memory gain needs centralized training (IPPO with memory is unstable). Messages vs targets (4.12): memory messages are enough. Critic ablation (4.13): no single part of the global state carries the gain. Next: integrate memory messages into the core environment.
 - **Learned messages** (proposal's main experiment) and the message-shuffle test.
 - **IPPO vs MAPPO (4.9): done on 2 seeds, roughly tied.** Needs at least 3-5 seeds and 100-episode evaluations before claiming a difference; a meta-map critic input is the change most likely to separate them.
 - **Partially observing greedy baseline** (the proposal's "greedy policy"), distinct from the oracle.
@@ -451,9 +700,20 @@ python -m fighting_fire_together train --algorithm mappo \
     --random-spawn --replay 0.3 --eval-episodes 20 --output outputs/runs/40k/mappo-run2
 
 # Jitter study (4.8): all eight runs plus diagnostics and summary, or a subset
-python scripts/run_jitter_study.py
-python scripts/run_jitter_study.py --study repro-check --arms coord_cw0.5 --seeds 7
-python scripts/diagnose_extinguishers.py outputs/runs/100k/mappo-run3
+python -m fighting_fire_together.studies.jitter
+python -m fighting_fire_together.studies.jitter --study repro-check --arms coord_cw0.5 --seeds 7
+python -m fighting_fire_together.studies.diagnostics outputs/runs/100k/mappo-run3
+
+# Meta-map studies (4.10-4.15): one Slurm array task per arm and seed, then the summaries
+python -m fighting_fire_together.studies.meta_map --study cluster-study --arms memory_critic --seeds 7 --no-summary
+python -m fighting_fire_together.studies.meta_map --study cluster-study --seeds 7,8,9,10,11 --summarize
+#   other studies: --study ippo-cluster-study | source-study | critic-ablation | intent-study | work-splitting
+python -m fighting_fire_together.studies.reevaluation --run outputs/runs/200k/cluster-study/memory_critic_seed7
+python -m fighting_fire_together.studies.reevaluation --summarize cluster-study ippo-cluster-study source-study critic-ablation intent-study
+python -m fighting_fire_together.studies.separation --run outputs/runs/200k/cluster-study/memory_critic_seed7
+python -m fighting_fire_together.studies.separation --summarize cluster-study ippo-cluster-study source-study critic-ablation intent-study
+python -m fighting_fire_together.studies.videos
+#   other summaries: --summarize 300k/work-splitting (the 300k study)
 
 # Table + training curves, references on the same seeds, videos
 python -m fighting_fire_together report outputs/runs/40k/mappo-run2
