@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterable
 from typing import Any, ClassVar
 
@@ -12,7 +13,7 @@ from gym_multigrid.core.constants import STATE_IDX_TO_COLOR_WILDFIRE
 from gym_multigrid.envs.wildfire import WildfireEnv
 from gymnasium import spaces
 
-FIRE_STAGES = ("1", "2", "3", "random")
+FIRE_STAGES = ("1", "2", "3", "random", "random2", "random3")  # randomN: N fires at random tiles
 HEALTHY, BURNING, BURNT, NO_TREE = 0, 1, 2, -1
 # Movement actions (gym_multigrid WildfireActions); y grows southward.
 STILL, NORTH, EAST, SOUTH, WEST = range(5)
@@ -108,6 +109,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         random_spawn: bool = False,
         agent_coverage: bool = False,
         share_positions: bool = False,
+        suppression_credit: float = 0.0,
         **upstream_options: Any,
     ) -> None:
         if scout_count < 1 or extinguisher_count < 1:
@@ -153,6 +155,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.random_spawn = random_spawn
         self.agent_coverage = agent_coverage
         self.share_positions = share_positions
+        if suppression_credit and not agent_coverage:
+            raise ValueError("suppression_credit is per extinguisher: it needs agent_coverage=True")
+        self.suppression_credit = suppression_credit
         self.messages = np.zeros((scout_count, 3), dtype=np.int64)
         self.building_positions: set[tuple[int, int]] = set()
         self._lost_buildings = 0
@@ -379,6 +384,25 @@ class FightingFireTogetherEnv(gym.Wrapper):
             )
         return result
 
+    def unique_suppression(self, states: np.ndarray) -> np.ndarray:
+        """Per extinguisher: burning tiles in its 3x3 square that no teammate's square covers.
+
+        With ``suppression_credit`` w, each extinguisher earns w per such tile on top of the
+        team reward (which already counts every suppressed tile once): fire it alone puts out
+        is credited to it, while doubling up on a fire a teammate is already clearing earns
+        nothing extra. This is the per-step difference reward of suppression, since without
+        extinguisher k exactly these tiles would stay burning.
+        """
+        squares = []
+        for i in range(self.scout_count, self.agent_count):
+            x, y = self.agent_position(i)
+            square = np.zeros_like(states, dtype=bool)
+            square[y - 1 : y + 2, x - 1 : x + 2] = True
+            squares.append(square)
+        covered = np.sum(squares, axis=0)
+        burning = states == BURNING
+        return np.asarray([int((burning & square & (covered == 1)).sum()) for square in squares])
+
     def scout_coverage_loss(self) -> float:
         """Scouts: stale cells (see stale_after) against each scout's view."""
         ys, xs = np.nonzero(self._stale_cells())
@@ -519,16 +543,22 @@ class FightingFireTogetherEnv(gym.Wrapper):
     # --- Scenario setup --------------------------------------------------------------
     def _set_curriculum_ignitions(self) -> None:
         trees = self.upstream.unburnt_trees
-        if self.fire_stage == "random":
-            # One ignition, as in stage 1. Use Gym's seeded RNG to pick its tile.
+        if self.fire_stage.startswith("random"):
+            # "random": one ignition, as in stage 1; "randomN": N ignitions. Use Gym's seeded
+            # RNG to pick the tiles (one draw for "random", so its episodes are unchanged).
+            count = int(self.fire_stage[len("random"):] or 1)
             tiles = [
                 tuple(tree.pos)
                 for tree in trees
                 if not tree.agent_above and tuple(tree.pos) not in self.building_positions
             ]
-            if not tiles:
-                raise ValueError("Random fire stage needs a tile without an agent or building")
-            burning = {tiles[int(self.upstream.np_random.integers(len(tiles)))]}
+            if len(tiles) < count:
+                raise ValueError("Random fire stage needs tiles without an agent or building")
+            if count == 1:
+                burning = {tiles[int(self.upstream.np_random.integers(len(tiles)))]}
+            else:
+                picks = self.upstream.np_random.choice(len(tiles), size=count, replace=False)
+                burning = {tiles[int(k)] for k in picks}
         else:
             burning = set(self._fixed_ignitions[: int(self.fire_stage)])
         for tree in trees:
@@ -662,6 +692,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         # Extinguishers clear every burning tile in their 3x3 square. Agents never
         # stand on walls, so the square is always inside the grid.
         states = self.tree_states()
+        unique_cleared = self.unique_suppression(states) if self.suppression_credit else None
         for i in range(self.scout_count, self.agent_count):
             x, y = self.agent_position(i)
             for row, col in np.argwhere(states[y - 1 : y + 2, x - 1 : x + 2] == BURNING):
@@ -723,6 +754,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
                     if i < self.scout_count
                     else extinguisher_shaping[i - self.scout_count]
                 )
+                + (
+                    self.suppression_credit * unique_cleared[i - self.scout_count]
+                    if unique_cleared is not None and i >= self.scout_count
+                    else 0.0
+                )
             )
             for i in range(self.agent_count)
         }
@@ -743,6 +779,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
 
 FightingFireTogetherEnv.variants["default"] = FightingFireTogetherEnv
+
+
+def base_env_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The part of a (variant's) environment config the base environment accepts.
+
+    For references such as random movement and the oracle, which play the same episodes in
+    the base environment: variant-only options (``variant``, cluster and intent options) are
+    dropped. Derived from the base constructor, so new variant options need no list update.
+    """
+    accepted = inspect.signature(FightingFireTogetherEnv.__init__).parameters
+    return {key: value for key, value in config.items() if key in accepted}
 
 
 def make_env(**config: Any) -> FightingFireTogetherEnv:
