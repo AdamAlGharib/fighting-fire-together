@@ -26,7 +26,7 @@ Measured on the true fire, not on each arm's own reports, so every arm is scored
     python -m fighting_fire_together.studies.separation --summarize cluster-study source-study intent-study
 
 ``--run`` writes ``separation.json`` in the run folder; ``--summarize`` writes
-``runs/200k/separation/summary.md`` (mean ± sd over seeds per arm, with random movement and
+``runs/<budget>/separation/summary.md`` (``summary-<study>.md`` for a single study; mean ± sd over seeds per arm, with random movement and
 the oracle on the same episodes as references).
 """
 
@@ -188,7 +188,8 @@ def main() -> None:
         output = ROOT / "separation"
     output.mkdir(parents=True, exist_ok=True)
     text = summarize(args.summarize)
-    (output / "summary.md").write_text(text)
+    name = "summary.md" if len(args.summarize) > 1 else f"summary-{Path(args.summarize[0]).name}.md"
+    (output / name).write_text(text)
     print(text)
 
 

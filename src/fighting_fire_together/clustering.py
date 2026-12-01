@@ -17,6 +17,12 @@ messages-vs-targets study, report notes 4.12). With
 for centralized critics (algorithm ``mappo_global``); actors never see it.
 ``global_state_drop`` zeroes named parts of it (critic ablation, report notes 4.13).
 
+Houses (report notes 4.16): with ``threat_reports`` each report also carries how close the
+cluster is to the nearest building, ``1 / (1 + d)`` with ``d`` the Chebyshev distance in tiles
+from its centre (building locations are map knowledge); with ``threat_weight`` w > 0 a
+cluster's coverage target counts ``size * (1 + w * threat)`` times, so fires near buildings
+weigh more.
+
 Select with ``variant="clusters"`` in the environment config (``env.make_env``).
 """
 
@@ -75,6 +81,8 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         cluster_slots: int = 3,
         global_critic_state: bool = False,
         global_state_drop: tuple[str, ...] | list[str] = (),
+        threat_reports: bool = False,
+        threat_weight: float = 0.0,
         **kwargs: Any,
     ) -> None:
         if report_source not in REPORT_SOURCES:
@@ -93,6 +101,10 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         if unknown:
             raise ValueError(f"global_state_drop: unknown parts {sorted(unknown)}; choose from {GLOBAL_PARTS}")
         self.global_state_drop = tuple(global_state_drop)
+        if threat_weight < 0:
+            raise ValueError("threat_weight must be nonnegative")
+        self.threat_reports = threat_reports
+        self.threat_weight = threat_weight
         super().__init__(**kwargs)
 
         interior = self.size - 2
@@ -139,8 +151,22 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         return reports
 
     def report_features(self, messages: np.ndarray) -> np.ndarray:
-        """Cluster size per report (0 without a report), in 3x3 squares."""
-        return (messages[:, :1] * messages[:, 3:4] / SIZE_SCALE).astype(np.float32)
+        """Per report (0 without one): cluster size in 3x3 squares, and with
+        ``threat_reports`` its closeness to the nearest building."""
+        has = messages[:, :1]
+        size = has * messages[:, 3:4] / SIZE_SCALE
+        if not self.threat_reports:
+            return size.astype(np.float32)
+        threat = np.asarray([[self.threat(int(x), int(y)) if h else 0.0]
+                             for h, x, y in messages[:, :3]])
+        return np.concatenate([size, threat], axis=1).astype(np.float32)
+
+    def threat(self, x: int, y: int) -> float:
+        """Closeness of (x, y) to the nearest building tile: 1 / (1 + Chebyshev distance); 0 without buildings."""
+        if not self.building_positions:
+            return 0.0
+        d = min(max(abs(x - bx), abs(y - by)) for bx, by in self.building_positions)
+        return 1.0 / (1.0 + d)
 
     # --- What each side knows --------------------------------------------------------
     def _view_union(self, agents: range) -> np.ndarray:
@@ -177,7 +203,8 @@ class ClusterReportEnv(FightingFireTogetherEnv):
                 known |= burning & scouts
         targets = []
         for x, y, size in cluster_fires(cells_of(known), self.cluster_radius):
-            targets += [(x, y)] * size
+            weight = size + round(self.threat_weight * size * self.threat(x, y)) if self.threat_weight else size
+            targets += [(x, y)] * weight
         return targets
 
     def reset(self, **kwargs: Any):
@@ -207,8 +234,9 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         positions = np.asarray(
             [self.agent_position(i) for i in range(self.agent_count)], dtype=np.float32
         )
-        buildings = np.asarray(
-            [(states[y, x] == BURNING, states[y, x] == BURNT) for x, y in sorted(self.building_positions)],
+        buildings = np.asarray(  # Per building (for 1x1 buildings: per tile, as before).
+            [(any(states[y, x] == BURNING for x, y in b), any(states[y, x] == BURNT for x, y in b))
+             for b in self.buildings],
             dtype=np.float32,
         )
         reports = self.messages.astype(np.float32)

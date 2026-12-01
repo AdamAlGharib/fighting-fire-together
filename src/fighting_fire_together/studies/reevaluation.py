@@ -13,7 +13,8 @@ differ from training. This script plays each final checkpoint on
     python -m fighting_fire_together.studies.reevaluation --summarize cluster-study ippo-cluster-study
 
 ``--run`` writes ``reeval.json`` in the run folder; ``--summarize`` reads every
-``<study>/<arm>_seed<seed>/reeval.json`` and writes ``runs/200k/reevaluation/summary.md``
+``<study>/<arm>_seed<seed>/reeval.json`` and writes ``runs/<budget>/reevaluation/summary.md``
+(``summary-<study>.md`` when summarizing a single study, so studies at one budget do not overwrite each other)
 with random and oracle references on the same episodes.
 """
 
@@ -59,7 +60,21 @@ PAIRS = [
     ("intent_learned", "intent_movement"),
     # Work splitting (4.15, 300k): against the control at the same budget, and the combination.
     ("rebalanced", "memory_critic"),
+    # Scout search (4.16): each scout fix against the control.
+    *[(arm, "memory_critic") for arm in ("scouts_move", "scouts_explore", "scouts_explore_move",
+                                         "scouts_explore_high", "scouts_coverage",
+                                         "scouts_explore_move_mid", "scouts_explore_move_high")],
+    # House protection (4.17-4.18): threat inputs against the control, the scout fix against the
+    # control, and the house-aware options on top of the scout fix.
+    ("threat_reports", "memory_critic"), ("threat_targets", "memory_critic"),
+    ("scouts", "memory_critic"), ("scouts_threat", "scouts"), ("scouts_penalty", "scouts"),
+    ("scouts_threat_penalty", "scouts"),
+    # House clearance (4.19): the joint option against the control and against threat reports alone.
+    ("scouts_threat", "memory_critic"), ("scouts_threat", "threat_reports"),
 ]
+# Outcomes summarized per arm: (reeval.json key, title, scale for display, unit of differences).
+METRICS = [("contained_fraction", "Contained", 100, "points"),
+           ("buildings_saved", "Houses saved per episode", 1, "houses")]
 T_975 = {2: 12.71, 3: 4.30, 4: 3.18, 5: 2.78, 6: 2.57, 7: 2.45, 8: 2.36, 9: 2.31, 10: 2.26}
 
 
@@ -106,68 +121,81 @@ def references(env_config: dict) -> dict[str, dict]:
 
 
 def summarize(studies: list[str]) -> str:
-    contained: dict[str, dict[int, dict[str, float]]] = defaultdict(dict)
+    results: dict[str, dict[int, dict[str, dict]]] = defaultdict(dict)
     env_config = None
     for study in studies:
         for path in sorted(study_path(study).glob("*_seed*/reeval.json")):
             arm, seed = re.fullmatch(r"(.+)_seed(\d+)", path.parent.name).groups()
-            results = json.loads(path.read_text())["results"]
-            contained[arm][int(seed)] = {k: v["contained_fraction"] for k, v in results.items()}
+            results[arm][int(seed)] = json.loads(path.read_text())["results"]
             if env_config is None:
                 env_config = json.loads((path.parent / "training.json").read_text()).get(
                     "env_config")
-    if not contained:
+    if not results:
         raise SystemExit("no reeval.json found")
-    present = {k for by_seed in contained.values() for r in by_seed.values() for k in r}
+    present = {k for by_seed in results.values() for r in by_seed.values() for k in r}
     labels = [k for k in map(lambda s: scenario_label(*s), SCENARIOS) if k in present]
     head = ("| study | " + " | ".join(describe(k) for k in labels)
             + " |\n|---|" + "---|" * len(labels))
+    refs = references(env_config) if env_config else {}
+
+    def value(r: dict, k: str, metric: str) -> float | None:
+        return r[k][metric] if k in r and metric in r[k] else None
 
     lines = [f"# Re-evaluation: {EPISODES} episodes per scenario from seed {SEED}", "",
              f"Studies: {', '.join(studies)}. Unseen: spread rates never trained on; random "
              "layout: three fires at random tiles (trained only by curricula that include it). "
-             "'-': not evaluated for that run (re-evaluated before the scenario was added).", "",
-             "## Contained (mean ± sd over seeds)", "", head]
-    for arm, by_seed in contained.items():
-        cells = []
-        for k in labels:
-            values = [100 * r[k] for r in by_seed.values() if k in r]
-            sd = statistics.stdev(values) if len(values) > 1 else 0.0
-            cells.append(f"{statistics.mean(values):.0f} ± {sd:.0f}%" if values else "-")
-        lines.append(f"| {arm} (n={len(by_seed)}) | " + " | ".join(cells) + " |")
-    if env_config:
-        for name, results in references(env_config).items():
-            lines.append(f"| {name} (reference) | "
-                         + " | ".join(f"{100 * results[k]['contained_fraction']:.0f}%"
-                                      for k in labels) + " |")
+             "'-': not evaluated for that run (re-evaluated before the scenario was added)."]
+    for metric, title, scale, unit in METRICS:
+        fmt = "{:.0f}" if scale == 100 else "{:.2f}"
+        pct = "%" if scale == 100 else ""
+        lines += ["", f"## {title} (mean ± sd over seeds)", "", head]
+        for arm, by_seed in results.items():
+            cells = []
+            for k in labels:
+                values = [scale * v for r in by_seed.values()
+                          if (v := value(r, k, metric)) is not None]
+                sd = statistics.stdev(values) if len(values) > 1 else 0.0
+                cells.append(f"{fmt.format(statistics.mean(values))} ± {fmt.format(sd)}{pct}"
+                             if values else "-")
+            lines.append(f"| {arm} (n={len(by_seed)}) | " + " | ".join(cells) + " |")
+        for name, ref in refs.items():
+            lines.append(f"| {name} (reference) | " + " | ".join(
+                f"{fmt.format(scale * ref[k][metric])}{pct}" for k in labels) + " |")
 
     lines += ["", f"## Per seed: contained out of {EPISODES}", ""]
-    for arm, by_seed in contained.items():
+    for arm, by_seed in results.items():
         seeds = sorted(by_seed)
         lines.append(f"- `{arm}` (seeds {'/'.join(map(str, seeds))}): " + ", ".join(
-            f"{k} " + "/".join(str(round(EPISODES * by_seed[s][k])) for s in seeds)
+            f"{k} " + "/".join(str(round(EPISODES * by_seed[s][k]["contained_fraction"]))
+                               for s in seeds)
             for k in labels if all(k in by_seed[s] for s in seeds)))
 
-    lines += ["", "## Paired differences (points; 95% CI over seeds; seeds better/worse)", "",
-              head.replace("| study |", "| comparison |", 1)]
-    for better, base in PAIRS:
-        if better not in contained or base not in contained:
-            continue
-        seeds = sorted(set(contained[better]) & set(contained[base]))
-        cells = []
-        for k in labels:
-            diffs = [100 * (contained[better][s][k] - contained[base][s][k]) for s in seeds
-                     if k in contained[better][s] and k in contained[base][s]]
-            if not diffs:
-                cells.append("-")
+    for metric, title, scale, unit in METRICS:
+        rows = []
+        for better, base in PAIRS:
+            if better not in results or base not in results:
                 continue
-            mean = statistics.mean(diffs)
-            half = (T_975.get(len(diffs) - 1, 2.0) * statistics.stdev(diffs) / len(diffs) ** 0.5
-                    if len(diffs) > 1 else float("nan"))
-            up, down = sum(d > 0 for d in diffs), sum(d < 0 for d in diffs)
-            mark = "**" if len(diffs) > 1 and abs(mean) > half else ""
-            cells.append(f"{mark}{mean:+.0f} ± {half:.0f}{mark} ({up}/{down})")
-        lines.append(f"| `{better}` − `{base}` | " + " | ".join(cells) + " |")
+            seeds = sorted(set(results[better]) & set(results[base]))
+            cells = []
+            for k in labels:
+                diffs = [scale * (a - b) for s in seeds
+                         if (a := value(results[better][s], k, metric)) is not None
+                         and (b := value(results[base][s], k, metric)) is not None]
+                if not diffs:
+                    cells.append("-")
+                    continue
+                mean = statistics.mean(diffs)
+                half = (T_975.get(len(diffs) - 1, 2.0) * statistics.stdev(diffs)
+                        / len(diffs) ** 0.5 if len(diffs) > 1 else float("nan"))
+                up, down = sum(d > 0 for d in diffs), sum(d < 0 for d in diffs)
+                mark = "**" if len(diffs) > 1 and abs(mean) > half else ""
+                fmt = "{:+.0f} ± {:.0f}" if scale == 100 else "{:+.2f} ± {:.2f}"
+                cells.append(f"{mark}{fmt.format(mean, half)}{mark} ({up}/{down})")
+            rows.append(f"| `{better}` − `{base}` | " + " | ".join(cells) + " |")
+        if rows:
+            lines += ["", f"## Paired differences: {title.lower()} ({unit}; 95% CI over seeds; "
+                      "seeds better/worse)", "", head.replace("| study |", "| comparison |", 1),
+                      *rows]
     lines += ["", "Bold: the 95% confidence interval of the mean paired difference excludes 0."]
     return "\n".join(lines) + "\n"
 
@@ -185,7 +213,8 @@ def main() -> None:
     output = output_dir(args.summarize)
     output.mkdir(parents=True, exist_ok=True)
     text = summarize(args.summarize)
-    (output / "summary.md").write_text(text)
+    name = "summary.md" if len(args.summarize) > 1 else f"summary-{Path(args.summarize[0]).name}.md"
+    (output / name).write_text(text)
     print(text)
 
 

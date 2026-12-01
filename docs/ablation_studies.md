@@ -15,6 +15,9 @@ What each controlled study tested, found, and means, for the report's ablation s
 | 4.13 critic ablation | Which part of the global state does the critic need? | No single part |
 | 4.14 intent messages | Does "I'm going to this fire, ETA N" make extinguishers split? | No |
 | 4.15 work splitting | Does more training on three fires help? | More budget yes (+17 points), a rebalanced curriculum no |
+| 4.16 scout search | Why do scouts sit still and hug walls, and what fixes it? | An exploration reward, with STILL removed: idling stops, the map stays nearly as fresh as a scripted scout's, team gain small |
+| 4.17 house protection | Can extinguishers prioritize fires near houses? | A little, if reports carry each fire's threat to houses; not through reward targets |
+| 4.18 realistic fire | Was the fire realistic, and do 4.16-4.17 still help under a realistic one? | No: it hardly burned out and re-lit behind extinguishers. Under a calibrated fire (burn-out 0.95, 15-step protection) the plain control is best |
 
 **Headline numbers, meta-map studies** (contained %, mean of 5 seeds; attended = share of fire clusters an extinguisher is working, on the true fire):
 
@@ -39,6 +42,22 @@ What each controlled study tested, found, and means, for the report's ablation s
 | oracle | - | 100 | 99 | 95 | 100 | 46 |
 
 All at 200k steps unless stated; 2 and 3 fires at spread 0.05 and 0.06, unseen at 0.08; random tiles: three fires at random tiles, spread 0.06, a layout only the rebalanced curriculum trained on.
+
+**Headline numbers, houses and fire dynamics** (4.16-4.18: rectangular houses, 300k steps, all on `memory_critic`; contained % and houses saved of 3, mean of 5 seeds):
+
+| setup | study | fire | 3 fires | 3 fires, unseen spread | 3 fires, random tiles | houses saved, 3 fires |
+|---|---|---|---|---|---|---|
+| control | 4.16-4.17 | old | 52 | 23 | 46 | 2.09 |
+| + scout fix | 4.16 | old | 63 | 29 | 46 | 2.23 |
+| + threat in reports | 4.17 | old | 61 | 28 | 48 | 2.27 |
+| + scout fix + threat in reports | 4.17 | old | 64 | 31 | 51 | 2.34 |
+| control | 4.18 | realistic | **92** | **70** | **90** | **2.61** |
+| + scout fix | 4.18 | realistic | 85 | 60 | 85 | 2.58 |
+| + scout fix + threat in reports | 4.18 | realistic | 87 | 65 | 87 | 2.54 |
+| random movement | - | realistic | 16 | 3 | 21 | 1.12 |
+| oracle | - | realistic | 100 | 100 | 100 | 2.94 |
+
+Old fire: burning tiles burn out with probability 0.01 per step and extinguished tiles are protected for 3 steps; realistic fire: 0.05 and 15 steps (4.18). Results under the two fires are not comparable as methods, only as tasks.
 
 ## 4.7 Actor memory
 
@@ -75,3 +94,15 @@ Without a central coordinator (a dispatch approach was dropped for its real-worl
 ## 4.15 Work splitting on three fires
 
 A diagnostic showed the oracle piles onto one fire *more* than the learners, so piling on is not the failure (a planned reward against it was dropped). At 1.5x the budget, with the control retrained at the same budget, spending half the training on three fires (including random tiles) is within noise of the control, while the extra budget itself adds +7 to +17 points on multi-fire scenarios (three fires 50% -> 67%). **Meaning:** 200k steps was undertrained for three fires, and the gains come from fighting the fires reached better, not from covering more of them: across the memory-report MAPPO setups, attended fires on three fires barely move (32-38%) while three-fire containment ranges from 28% to 67%.
+
+## 4.16 Scout search
+
+Scouts idled on 15% of their steps and stood at the map edge a third of the time, although stale ground and unknown fires remained. Their stale map was verified correct, so the information was there; the incentive to use it was not. Removing STILL alone just moved the idling to pacing along the wall; a larger exploration reward made scouts search, and with both (exploration 0.3, no STILL) scouts never idle, spend random-walk levels of time at the wall, and keep the map about as fresh as a scripted greedy scout that reads it. Team results improved modestly (+7 points on two fires, 5 of 5 seeds; +12 on three fires, 4 of 5) and barely separate the fix variants. A "stale compass" input (stale share in each direction) did not help and was removed. The control here is weaker than 4.15's because training with rectangular houses hurt, not because burning houses go unreported (checked) or the map is harder (cross-evaluated). **Meaning:** the scout problem was a reward problem, not a perception or masking bug; better search is worth a few points, not a step change.
+
+## 4.17 House protection
+
+Each fire cluster gets a threat value (closeness to the nearest house tile). Putting it in the scouts' reports saves more houses on three fires (+0.18 of 3, all 5 seeds) and stacks with the scout fix; using it to weight the coverage reward does nothing; a larger house-loss penalty alone makes training unstable (two of five seeds collapse), though with threat reports it is stable and saves the most houses on random-tile fires. **Meaning:** as in 4.12, giving extinguishers the information works and reshaping the reward around it does not; the gains are real but small.
+
+## 4.18 Realistic fire
+
+Under the original rules a burning tile burned for about 100 steps (longer than an episode) and an extinguished tile could re-ignite after 3 steps, so a trained team re-lit about 100 tiles per three-fire episode and random movement saved almost no houses. A calibration grid (random, oracle, one trained model; no training) showed the burn-out rate sets the difficulty and the protection time sets re-ignition. A tile burning about 20 steps and staying protected 15 after being put out (like wetted fuel) gives a task that random movement rarely solves (7-43% contained) and the oracle always does. Retrained on that fire, the plain control contains 92% of three-fire episodes (52% under the old fire) and 90% at random tiles; the gap to the oracle remains on unseen spread (70% vs 100%). Neither the scout fix nor the house-aware options improve on it (none significantly), and combining threat reports with the larger penalty is worse on 4 of 5 seeds. **Meaning:** the old fire was harsher than real fire in a specific, unrealistic way, and the 4.16-4.17 gains were answers to it; with realistic fire the memory reports and global critic alone do the job, and the remaining weakness is generalization to faster spread.

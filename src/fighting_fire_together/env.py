@@ -73,6 +73,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
     broadcast their positions; each one then observes, per scout report, how
     many teammates are closer to the reported fire than itself.
 
+    Buildings are 1x1 by default; ``building_shapes`` (e.g. ``[(2, 2), (2, 3), (1, 2)]``)
+    places one rectangular building per (width, height) instead. A building is lost
+    once any of its tiles burns, or is still burning at the step limit.
+    ``building_clearance`` c keeps every building tile at least c tiles (Chebyshev) from
+    where fires start (fixed ignition tiles; random-stage fires are drawn away from
+    buildings) and leaves a gap of at least c tiles between buildings. The default 1
+    only keeps fires off building tiles and buildings from touching.
+
+    With ``scouts_always_move``, scouts cannot choose STILL (a drone patrols; a move
+    into a wall is masked, so it turns instead of stopping).
+
     Variants (subclasses with their own ``variant`` name, e.g. clustering.py)
     change the scout reports; ``make_env`` builds one from a config.
     """
@@ -110,6 +121,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
         agent_coverage: bool = False,
         share_positions: bool = False,
         suppression_credit: float = 0.0,
+        building_shapes: list | tuple | None = None,
+        scouts_always_move: bool = False,
+        building_clearance: int = 1,
         **upstream_options: Any,
     ) -> None:
         if scout_count < 1 or extinguisher_count < 1:
@@ -144,7 +158,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.communication_enabled = communication_enabled
-        self.building_count = max(0, building_count)
+        self.building_shapes = (
+            None if building_shapes is None else [tuple(map(int, shape)) for shape in building_shapes]
+        )
+        if self.building_shapes and any(w < 1 or h < 1 for w, h in self.building_shapes):
+            raise ValueError("building_shapes must be (width, height) pairs of at least 1")
+        self.building_count = len(self.building_shapes) if self.building_shapes else max(0, building_count)
+        if building_clearance < 1:
+            raise ValueError("building_clearance must be at least 1")
+        self.building_clearance = int(building_clearance)
+        self.scouts_always_move = scouts_always_move
+        self.buildings: list[frozenset[tuple[int, int]]] = []
         self.building_loss_penalty = building_loss_penalty
         self.coverage_weight = coverage_weight
         self.shaping_gamma = shaping_gamma
@@ -257,6 +281,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         x, y = self.agent_position(agent_index)
         for action, (dx, dy) in MOVE_OFFSETS.items():
             mask[action] = 1 <= x + dx <= self.size - 2 and 1 <= y + dy <= self.size - 2
+        if self.scouts_always_move and agent_index < self.scout_count and mask[1:].any():
+            mask[STILL] = 0
         return mask
 
     def set_fire_stage(self, stage: str, alpha: float | None = None) -> None:
@@ -547,10 +573,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
             # "random": one ignition, as in stage 1; "randomN": N ignitions. Use Gym's seeded
             # RNG to pick the tiles (one draw for "random", so its episodes are unchanged).
             count = int(self.fire_stage[len("random"):] or 1)
+            near = self._near_buildings()
             tiles = [
                 tuple(tree.pos)
                 for tree in trees
-                if not tree.agent_above and tuple(tree.pos) not in self.building_positions
+                if not tree.agent_above and tuple(tree.pos) not in near
             ]
             if len(tiles) < count:
                 raise ValueError("Random fire stage needs tiles without an agent or building")
@@ -565,6 +592,11 @@ class FightingFireTogetherEnv(gym.Wrapper):
             x, y = map(int, tree.pos)
             self._set_tree_state(x, y, int((x, y) in burning))
         self.upstream.trees_on_fire = len(burning)
+
+    def _near_buildings(self) -> set[tuple[int, int]]:
+        """Tiles closer than ``building_clearance`` to a building: no fire may start there."""
+        reach = range(-self.building_clearance + 1, self.building_clearance)
+        return {(x + dx, y + dy) for x, y in self.building_positions for dx in reach for dy in reach}
 
     def _spawn_agents(self) -> None:
         """Put agents on distinct random tiles: no building, fire, or fixed ignition tile."""
@@ -599,8 +631,42 @@ class FightingFireTogetherEnv(gym.Wrapper):
             ys, xs = np.nonzero(self.tree_states() == HEALTHY)
             tiles = list(zip(xs.tolist(), ys.tolist(), strict=True))
             self.upstream.np_random.shuffle(tiles)
-        self.building_positions = set(tiles[: self.building_count])
+        c = self.building_clearance
+        if c > 1:
+            if self.fire_stage is not None:
+                starts = list(self._fixed_ignitions)
+            else:
+                ys, xs = np.nonzero(self.tree_states() == BURNING)
+                starts = list(zip(xs.tolist(), ys.tolist(), strict=True))
+            tiles = [(x, y) for x, y in tiles
+                     if all(max(abs(x - sx), abs(y - sy)) >= c for sx, sy in starts)]
+        if self.building_shapes is None and c == 1:
+            self.buildings = [frozenset({tile}) for tile in sorted(tiles[: self.building_count])]
+        else:
+            self.buildings = self._place_rectangles(tiles)
+        self.building_positions = set().union(*self.buildings) if self.buildings else set()
         self._lost_buildings = 0
+
+    def _place_rectangles(self, tiles: list[tuple[int, int]]) -> list[frozenset[tuple[int, int]]]:
+        """One rectangle per shape, anchored at the first allowed tile in the given order.
+
+        A footprint must lie inside the walls, use only allowed tiles (no fixed ignition,
+        no initial fire), and keep a gap of ``building_clearance`` tiles to the other buildings.
+        """
+        allowed, buildings, taken = set(tiles), [], set()
+        shapes = self.building_shapes or [(1, 1)] * self.building_count
+        reach = range(-self.building_clearance, self.building_clearance + 1)
+        for width, height in shapes:
+            for x, y in tiles:
+                footprint = {(x + i, y + j) for i in range(width) for j in range(height)}
+                halo = {(fx + dx, fy + dy) for fx, fy in footprint for dx in reach for dy in reach}
+                if footprint <= allowed and not halo & taken:
+                    buildings.append(frozenset(footprint))
+                    taken |= footprint
+                    break
+            else:
+                raise ValueError(f"no room for a {width}x{height} building")
+        return buildings
 
     # --- Observations ----------------------------------------------------------------
     def _observations(self) -> dict[str, Any]:
@@ -641,7 +707,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
             "healthy_trees": int((states == HEALTHY).sum()),
             "burnt_trees": self.upstream.burnt_trees,
             "burning_trees": self.upstream.trees_on_fire,
-            "buildings_saved": len(self.building_positions) - self._lost_buildings,
+            "buildings_saved": len(self.buildings) - self._lost_buildings,
             "steps": self.upstream.step_count,
             "coverage_loss": self._coverage_loss,
             "scout_coverage_loss": self._scout_coverage_loss,
@@ -708,8 +774,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         # A building is lost once burnt. At the step limit, one still burning
         # counts as lost too: the episode ends before it could be saved.
         self._lost_buildings = sum(
-            bool(states[y, x] == BURNT or (truncated and states[y, x] == BURNING))
-            for x, y in self.building_positions
+            any(states[y, x] == BURNT or (truncated and states[y, x] == BURNING) for x, y in building)
+            for building in self.buildings
         )
         building_cost = (self._lost_buildings - old_lost) * self.building_loss_penalty
         healthy = int((states == HEALTHY).sum())

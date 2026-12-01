@@ -168,10 +168,11 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 | `diagnostics` | 2.16-2.17, 4.8 | Why extinguishers move back and forth; who answers a report |
 | `jitter` | 4.8-4.9 | Wait-step mask, coverage weight, coordination; IPPO on the same arms |
 | `policy_comparison` | 4.9 | IPPO vs MAPPO, 3 seeds, 50 test episodes |
-| `meta_map` | 4.10-4.15 | Registry of the size-21 studies (`--study`): `cluster-study`, `ippo-cluster-study`, `source-study`, `critic-ablation`, `intent-study`, `work-splitting` |
-| `reevaluation` | 4.10-4.15 | Final checkpoints on 100 fresh episodes per scenario, unseen spread rates, three fires at random tiles; paired differences with 95% CIs |
-| `separation` | 4.14-4.15 | Division of labour on the true fire (attended, doubled, away), with random and oracle references |
+| `meta_map` | 4.10-4.18 | Registry of the size-21 studies (`--study`): `cluster-study`, `ippo-cluster-study`, `source-study`, `critic-ablation`, `intent-study`, `work-splitting`, `scout-search`, `house-protection`, `realistic-fire` |
+| `reevaluation` | 4.10-4.18 | Final checkpoints on 100 fresh episodes per scenario, unseen spread rates, three fires at random tiles; containment and houses saved, paired differences with 95% CIs |
+| `separation` | 4.14-4.18 | Division of labour on the true fire (attended, doubled, away), with random and oracle references |
 | `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
+| `fire_dynamics` | 4.18 | Fire calibration: random, oracle, and a trained model over burn-out rates and re-ignition cooldowns |
 
 The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job:
 
@@ -195,4 +196,4 @@ outputs/
   logs/<budget>/<run>.log       console output of the matching run (same sub-path)
 ```
 
-`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`). The meta-map studies also write `runs/<budget>/reevaluation/summary.md`, `runs/<budget>/separation/summary.md` (cross-study summaries), and `videos/unseen/` (GIFs). `train` without `--output` writes to `outputs/runs/<budget>/<algorithm>_seed<seed>/`; a run saved anywhere else logs to `train.log` inside its folder. The layout is defined in `src/fighting_fire_together/paths.py`. `outputs/` is not committed.
+`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`). The meta-map studies also write `runs/<budget>/reevaluation/` and `runs/<budget>/separation/` (`summary.md` for a multi-study summary, `summary-<study>.md` for a single study) and `videos/unseen/` (GIFs).
