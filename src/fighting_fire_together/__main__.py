@@ -11,8 +11,9 @@ from .curriculum import Stage, parse_curriculum, parse_scenario
 from .env import FIRE_STAGES
 from .evaluation import run_episodes, summarize
 from .paths import run_directory
-from .policies import LearnedPolicy, OraclePolicy, RandomPolicy
+from .policies import LearnedPolicy, OraclePolicy, RandomPolicy, QMIXPolicy
 from .training import ALGORITHMS, load_checkpoint, train
+from .qmix import QMIXConfig
 
 
 def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
@@ -88,6 +89,7 @@ def run_train(args: argparse.Namespace) -> None:
         eval_seed=args.eval_seed,
         eval_every=args.eval_every,
         replay=args.replay,
+        qmix=QMIXConfig() if args.algorithm == "qmix" else None,
         **environment_config(args),
     )
 
@@ -96,7 +98,10 @@ def run_evaluate(args: argparse.Namespace) -> None:
     if args.checkpoint:
         learner, saved = load_checkpoint(args.checkpoint)
         env_config = saved["env_config"]
-        default_scenarios = [Stage(*stage).scenario for stage in saved["curriculum"]]
+        if "curriculum" in saved.keys():
+            default_scenarios = [Stage(*stage).scenario for stage in saved["curriculum"]]
+        else:
+            default_scenarios = [(env_config.get("fire_stage"), env_config.get("alpha"))]
     elif args.policy == "learned":
         raise SystemExit("--policy learned needs --checkpoint")
     else:
@@ -107,11 +112,18 @@ def run_evaluate(args: argparse.Namespace) -> None:
         if args.scenarios
         else list(dict.fromkeys(default_scenarios))
     )
-    policy = {
-        "learned": lambda: LearnedPolicy(learner, deterministic=not args.sample_actions),
-        "random": RandomPolicy,
-        "oracle": OraclePolicy,
-    }[args.policy]()
+    if args.policy == "random":
+        policy = RandomPolicy()
+    elif args.policy == "oracle":
+        policy = OraclePolicy()
+    elif saved["algorithm"] == "qmix":
+        if args.sample_actions:
+            raise SystemExit("--sample-actions is not supported for QMIX")
+
+        policy = QMIXPolicy(learner)
+    else:
+        policy = LearnedPolicy(learner, deterministic=not args.sample_actions)
+
     recorder = None
     if args.video:
         from .video import GifRecorder
@@ -150,7 +162,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
 
     train_parser = commands.add_parser("train", help="Train IPPO or MAPPO")
-    train_parser.add_argument("--algorithm", choices=sorted(ALGORITHMS), required=True)
+    train_parser.add_argument("--algorithm", choices=sorted(set(ALGORITHMS) | {"qmix"}), required=True)
     budget = train_parser.add_mutually_exclusive_group()
     budget.add_argument(
         "--curriculum", help='Stages <stage>[@alpha]:<steps>, e.g. "1@0.03:20000,2@0.05:20000"'
