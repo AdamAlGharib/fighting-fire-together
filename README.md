@@ -40,7 +40,8 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `env.py` | Environment wrapper: roles, views, messages, buildings, shared scout memory, rewards |
 | `ppo.py` | PPO core shared by both learners: networks, value normalization, GAE, `PPOLearner`, observation encoding |
 | `ippo.py`, `mappo.py` | Only what differs: each algorithm's critic layout |
-| `policies.py` | `LearnedPolicy` (trained actors), `RandomPolicy`, `OraclePolicy` (privileged best-response reference) |
+| `qmix.py`| QMIX algorithm implementation: agent Q-Networks, monotonic mixer, target networks, replay buffer, and learning updates |
+| `policies.py` | `LearnedPolicy` (trained actors), `RandomPolicy`, `OraclePolicy` (privileged best-response reference), `QMIXPolicy` (highest value valid action) |
 | `curriculum.py` | `Stage`, curriculum and scenario parsing |
 | `evaluation.py` | Fixed-seed episodes for any policy, summaries, the evaluation suite |
 | `training.py` | Training loop, checkpoints, algorithm registry |
@@ -66,7 +67,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, QMIX, and tank refill remain to be added. The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward and pauses learning briefly after each curriculum scenario change (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -128,6 +129,33 @@ To share a finished run, `python -m fighting_fire_together report outputs/runs/1
 
 Training writes `model.pt` (actor, critic, and value-normalization weights plus the environment, curriculum, and PPO settings) and `training.json` (episodes with their scenario, per-update losses, and every evaluation). Checkpoints from before the shared `ppo.py` module cannot be loaded. On a laptop CPU, 10k steps take about 3 minutes for MAPPO and 4 for IPPO, including evaluation.
 
+## QMIX
+QMIX trains decentralized agent Q-networks using a centralized mixing network.
+Each agent predicts movement-action values from its local observation. During
+training, the mixer combines selected-action values using concatenated team
+observations. Nonnegative mixing weights enforce monotonicity.
+```bash
+# Trains a team using qmix
+python -m fighting_fire_together train --algorithm qmix \
+    --fire-stage 1 --alpha 0.03 --steps 20000 \
+    --replay 0.0 --output outputs/qmix_stage1
+```
+
+This implementation uses separate feedforward networks per agent, experience
+replay, frozen target networks, and epsilon-greedy exploration. It does not
+implement the recurrent agent networks used in the original QMIX implementation.
+
+Training is done through the same CLI as the PPO algorithms with a few exceptions. Using `--algorithm qmix` performs the command with the qmix algorithm. 
+Note that:
+- QMIX does not use reward shaping like the PPO algorithms.
+- `--rollout-steps` applies to PPO. QMIX uses replay sampling and its own update frequency
+- `--sample-actions` supported only for PPO evaluation
+- When the curriculum scenario changes, QMIX clears its experience buffer and waits for 256 new transitions before resuming updates. Frequent scenario changes can repeatedly delay learning; start with --replay 0.0.
+
+Hand-coded messaging is used when communication is enabled. QMIX evaluation uses epsilon 0.
+
+QMIX uses one scalar team reward. Combining role-specific shaping into that reward is not currently implemented.
+
 ## Curriculum and fixed evaluation suite
 
 Fire stages 1, 2, and 3 use one, two, or three fixed ignition tiles; `random` uses one seeded ignition away from spawn tiles and buildings, and `random2` / `random3` two or three (so a team cannot memorise where multiple fires start). Map size, buildings, spawn tiles, and reignition cooldown stay fixed across stages; a curriculum entry may also set the spread rate (`2@0.05`). Stages switch at the first episode reset after a stage's budget is spent; with `--replay 0.3`, 30% of episodes after the first stage replay a uniformly chosen earlier stage, so later stages do not erase earlier skills (training episodes record both their `stage` and the `scenario` played); training episodes use one unseeded RNG stream, so they never replay evaluation seeds.
@@ -145,6 +173,8 @@ All terms default to 0 (off). Each role receives the shared task reward plus its
 **Scouts: exploration and spotting** (`--explore-weight`, `--spot-weight`, `--stale-after`). Scouts share a memory of the interior: which cells were last seen burning and how long ago each cell was observed. Each step, scouts earn `explore_weight` per cell in their combined view not observed for `stale_after` steps (or never), and `spot_weight` per burning cell discovered in a stale cell (fire that spreads or reignites under a scout's watch earns nothing, so a scout is not paid to stay at one fire). **Scouts: coverage loss** (`--scout-coverage-weight`, suggested 0.01): the same potential-based shaping as the extinguishers', with stale cells as targets and the scout view as reach. Only the nearest scout counts per stale cell, so a scout trailing another gains nothing and scouts are pushed to split up. Re-scanning recently seen ground earns nothing, so circling explored areas does not pay, while long-unvisited areas become worth checking again. Scouts observe the memory (extinguishers receive zeros and still depend on messages). With communication on, extinguisher views also refresh the memory, so a fire they put out is reported as cleared. Unlike coverage shaping, these bonuses can change the optimal policy; they are training aids.
 
 Suggested starting weights (per episode, they add roughly 15-60 for scouts and up to 50 for extinguishers, against task rewards of about -25 to -200): `--coverage-weight 0.1 --explore-weight 0.02 --spot-weight 0.5`.
+
+Note that there is no reward shaping for QMIX as of now.
 
 ## Studies
 

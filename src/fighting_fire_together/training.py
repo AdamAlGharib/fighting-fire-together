@@ -15,14 +15,60 @@ from .curriculum import Stage, scenario_label
 from .env import make_env
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
-from .policies import LearnedPolicy
+from .policies import LearnedPolicy, QMIXPolicy
 from .ppo import PPOConfig, PPOLearner, encode_observations
+from .qmix import QMIXLearner, QMIXConfig, ReplayBuffer
 
 PROTOCOL = "global_fire_coordinates_v1"
 ALGORITHMS = PPOLearner.registry
 
 
 def train(
+    algorithm: str,
+    *,
+    curriculum: list[Stage],
+    output: str | Path,
+    rollout_steps: int = 256,
+    seed: int = 7,
+    ppo: PPOConfig | None = None,
+    qmix: QMIXConfig | None = None,
+    eval_episodes: int = 20,
+    eval_seed: int = 10000,
+    eval_every: int | None = None,
+    replay: float = 0.0,
+    **env_config,
+):
+    if algorithm == "qmix":
+        return train_qmix(
+            algorithm,
+            curriculum = curriculum,
+            output = output,
+            rollout_steps = rollout_steps,
+            seed = seed,
+            qmix = qmix,
+            eval_episodes = eval_episodes,
+            eval_seed = eval_seed,
+            eval_every = eval_every,
+            replay = replay,
+            **env_config,
+            )
+    else:
+        return train_ppo(
+            algorithm,
+            curriculum = curriculum,
+            output = output,
+            rollout_steps = rollout_steps,
+            seed = seed,
+            ppo = ppo,
+            eval_episodes = eval_episodes,
+            eval_seed = eval_seed,
+            eval_every = eval_every,
+            replay = replay,
+            **env_config,
+            )
+
+
+def train_ppo(
     algorithm: str,
     *,
     curriculum: list[Stage],
@@ -181,11 +227,283 @@ def train(
         env.close()
 
 
-def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner, dict]:
+def train_qmix(
+    algorithm: str,
+    *,
+    curriculum: list[Stage],
+    output: str | Path,
+    rollout_steps: int = 256,
+    seed: int = 7,
+    qmix: QMIXConfig | None = None,
+    eval_episodes: int = 20,
+    eval_seed: int = 10000,
+    eval_every: int | None = None,
+    replay: float = 0.0,
+    **env_config,
+):
+    config = qmix if qmix is not None else QMIXConfig()
+
+    curriculum = [Stage(*stage) for stage in curriculum]
+    if not curriculum:
+        raise ValueError("curriculum must contain at least one stage")
+    if any(stage.steps < 1 for stage in curriculum):
+        raise ValueError("Each stage must have a positive step budget")
+    if len(curriculum) > 1 and any(
+        stage.fire_stage is None for stage in curriculum
+    ):
+        raise ValueError("A multi-stage curriculum needs explicit fire stages")
+
+    if not 0.0 <= replay < 1.0:
+        raise ValueError("replay must be between 0 and 1")
+    if eval_episodes < 1:
+        raise ValueError("eval_episodes must be positive")
+    if eval_every is not None and eval_every < 1:
+        raise ValueError("eval_every must be positive")
+
+    boundaries = np.cumsum([stage.steps for stage in curriculum]).tolist()
+    total_steps = boundaries[-1]
+    scenarios = list(dict.fromkeys(stage.scenario for stage in curriculum))
+
+    env_config = {
+        **env_config,
+        "fire_stage": curriculum[0].fire_stage,
+    }
+    if curriculum[0].alpha is not None:
+        env_config["alpha"] = curriculum[0].alpha
+
+    path = Path(output)
+    path.mkdir(parents=True, exist_ok=True)
+
+    if (path / "model.pt").exists() or (path / "training.json").exists():
+        raise FileExistsError(f"Choose a fresh output directory: {path}")
+
+    log_path = log_file(path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("")
+
+    def report(line):
+        print(line, flush=True)
+        with log_path.open("a") as stream:
+            stream.write(line + "\n")
+
+    seed_everything(seed)
+    torch.set_num_threads(1)
+
+    env = make_env(**env_config)
+    started = time.monotonic()
+
+    try:
+        observations, _ = env.reset(seed=seed)
+        states = encode_observations(env, observations)
+
+        observation_sizes = {
+            key: len(state) for key, state in states.items()
+        }
+        action_counts = {
+            key: int(env.action_space["moves"][key].n)
+            for key in states
+        }
+
+        learner = QMIXLearner(
+            observation_sizes,
+            action_counts,
+            config=config,
+        )
+        policy = QMIXPolicy(learner)
+        buffer = ReplayBuffer(config.buffer_capacity)
+
+        episodes, updates, evaluations = [], [], []
+        totals = EpisodeTotals()
+
+        stage_index = 0
+        step = 0
+        update_count = 0
+        steps_since_buffer_reset = 0
+
+        playing = curriculum[0].scenario
+        replay_rng = np.random.default_rng(seed)
+
+        pending_evals = list(boundaries)
+        next_periodic = eval_every
+
+        while step < total_steps:
+            # Gradually reduce random exploration.
+            progress = min(step / config.epsilon_decay_steps, 1.0)
+            epsilon = (
+                config.epsilon_start
+                + progress * (config.epsilon_end - config.epsilon_start)
+            )
+
+            # Choose valid movements and attach hand-coded scout messages.
+            moves = learner.select_actions(states, epsilon)
+            action = env.joint_action(moves)
+
+            observations, _, terminated, truncated, infos = env.step(action)
+            next_states = encode_observations(env, observations)
+            ended = bool(terminated or truncated)
+
+            # QMIX currently learns only from the shared task reward.
+            reward = float(infos["0"]["task_reward"])
+            buffer.add(states, moves, reward, next_states, ended)
+
+            totals.add(infos["0"])
+            step += 1
+            steps_since_buffer_reset += 1
+            states = next_states
+
+            # Learn only after enough fresh experience has been collected.
+            if (
+                steps_since_buffer_reset >= config.learning_starts
+                and len(buffer) >= config.batch_size
+                and step % config.train_every == 0
+            ):
+                transitions = buffer.sample(config.batch_size)
+                stats = learner.update(transitions)
+                update_count += 1
+
+                updates.append({
+                    "step": step,
+                    "scenario": scenario_label(*playing),
+                    "epsilon": epsilon,
+                    **stats,
+                })
+
+                if update_count % config.target_update_interval == 0:
+                    learner.sync_targets()
+
+            if ended:
+                episodes.append(
+                    totals.record(
+                        infos["0"],
+                        scenario_label(*playing),
+                        stage=curriculum[stage_index].label,
+                        end_step=step,
+                    )
+                )
+                totals = EpisodeTotals()
+
+                # Advance curriculum stages only between episodes.
+                while (
+                    stage_index < len(boundaries) - 1
+                    and step >= boundaries[stage_index]
+                ):
+                    stage_index += 1
+
+                next_playing = curriculum[stage_index].scenario
+
+                # Optionally revisit an earlier curriculum stage.
+                if stage_index and replay_rng.random() < replay:
+                    earlier = int(replay_rng.integers(stage_index))
+                    next_playing = curriculum[earlier].scenario
+
+                # Avoid mixing transitions from different fire dynamics.
+                if next_playing != playing:
+                    buffer = ReplayBuffer(config.buffer_capacity)
+                    steps_since_buffer_reset = 0
+
+                playing = next_playing
+                if playing[0] is not None:
+                    env.set_fire_stage(*playing)
+
+                observations, _ = env.reset()
+                states = encode_observations(env, observations)
+
+            if step % 256 == 0 or step == total_steps:
+                report(
+                    f"QMIX: {step}/{total_steps} steps, "
+                    f"stage {curriculum[stage_index].label}, "
+                    f"{len(episodes)} episodes, "
+                    f"{update_count} updates, epsilon={epsilon:.3f}"
+                )
+
+            due = bool(pending_evals and step >= pending_evals[0])
+
+            while pending_evals and step >= pending_evals[0]:
+                pending_evals.pop(0)
+
+            if next_periodic is not None and step >= next_periodic:
+                due = True
+                while next_periodic <= step:
+                    next_periodic += eval_every
+
+            if due:
+                results = evaluation_suite(
+                    policy,
+                    env_config,
+                    scenarios,
+                    eval_episodes,
+                    eval_seed,
+                )
+                evaluations.append({
+                    "step": step,
+                    "results": results,
+                })
+                report(f"  eval @ {step}: {json.dumps(results)}")
+
+        metadata = {
+            "algorithm": "qmix",
+            "protocol": PROTOCOL,
+            "seed": seed,
+            "steps": step,
+            "env_config": env_config,
+            "curriculum": [list(stage) for stage in curriculum],
+            "qmix": asdict(config),
+            "observation_sizes": observation_sizes,
+            "action_counts": action_counts,
+            "hidden_size": config.hidden_size,
+            "reward": "task_reward",
+            "replay": replay,
+            "evaluation": {
+                "episodes": eval_episodes,
+                "seed": eval_seed,
+            },
+        }
+
+        torch.save(
+            {
+                **metadata,
+                "learner": learner.state_dict(),
+            },
+            path / "model.pt",
+        )
+
+        log = {
+            **metadata,
+            "seconds": round(time.monotonic() - started, 1),
+            "episodes": episodes,
+            "updates": updates,
+            "evaluations": evaluations,
+        }
+
+        (path / "training.json").write_text(json.dumps(log, indent=2))
+        return learner, log
+
+    finally:
+        env.close()
+
+
+def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, dict]:
     """Rebuild the learner a checkpoint was trained with; returns (learner, saved metadata)."""
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     # Checkpoints saved before the memory options were removed still record them;
     # they load only if those options were off.
+    if saved["algorithm"] == "qmix":
+        config = (
+            QMIXConfig(**saved["qmix"])
+            if "qmix" in saved
+            else QMIXConfig(hidden_size=saved["hidden_size"])
+        )
+        learner = QMIXLearner(
+            saved["observation_sizes"],
+            saved["action_counts"],
+            config=config,
+        )
+
+        learner.load_state_dict(saved["learner"])
+        learner.eval()
+
+        return learner, saved
+
     if saved["ppo"].pop("recurrent", False) or saved["env_config"].pop(
         "observe_previous_move", False
     ):
