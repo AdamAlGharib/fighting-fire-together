@@ -572,11 +572,27 @@ How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds
 - **Behaviour explains the ranking.** Only with the global critic do scouts keep moving and away from walls (16% idle, 23% at the wall; other arms 36-52% and 42-66%), keep the map fresh (107 stale cells vs 157-170), and miss less fire (35% vs 51-61%); its extinguishers work twice as many fires at once as with one-tile reports (attended 32% vs 16%; oracle 45%) and no longer jitter (back-and-forth 15%, random level; other arms 26-37%). On the old fire attendance barely moved between setups (4.15); here it tracks containment. The stuck-at-walls problem of 4.16 is therefore largely solved by the critic, not by the scout fix, which further improves the scouts' search without improving the team.
 - **Remaining gaps:** unseen spread (three fires at 0.08: 72% vs the oracle's 100%) and division of labour (attended 32% vs 45%). The meta-map's remembered fires are not forgotten when they go stale: 5-9% of reports point at fire that has already burnt out, a measured limitation that was not changed (it would require retraining every final-environment run).
 
+**QMIX on the final environment.** QMIX (`qmix.py`, from the team's `qmix-integration` branch) learns one Q-network per agent and mixes their values monotonically into a team value; here its mixer is conditioned on the same global state as `memory_critic`'s critic, the agents get memory reports, and it learns from the shared task reward only (`--study core-realistic`, 300k steps, seeds 7-11). The first implementation started a new replay buffer at every curriculum scenario change; with curriculum replay that skipped about half of all updates (37k of a possible 75k per run), so the buffer is now kept by default (`keep_buffer`).
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 |
+|---|---|---|---|---|---|---|
+| `qmix_clear` (first implementation) | 73 ± 5% | 48 ± 5% | 26 ± 7% | 51 ± 6% | 54 ± 6% | 2.29 |
+| **`qmix`** (buffer kept) | **78 ± 5%** | **61 ± 6%** | **37 ± 7%** | **62 ± 3%** | **62 ± 7%** | **2.46** |
+| `ippo_memory` | 76 ± 9% | 53 ± 14% | 29 ± 15% | 52 ± 16% | 59 ± 13% | 2.24 |
+| `memory` (MAPPO, concatenated-observation critic) | 84 ± 4% | 61 ± 5% | 34 ± 9% | 62 ± 6% | 69 ± 7% | 2.32 |
+| `memory_critic` | 96 ± 2% | 91 ± 4% | 72 ± 8% | 85 ± 5% | 90 ± 3% | 2.72 |
+
+- **Keeping the buffer helps**: +13 ± 12 points on three fires (5/0 seeds), +5 to +13 elsewhere.
+- **QMIX ranks with the setups without a global-state critic**: within noise of MAPPO with memory reports (−7 to +3 points) and of IPPO with memory reports (+2 to +10), and below `memory_critic` on every scenario and seed (+18 to +35 points). It is the most consistent learner (sd 3-7 points).
+- **Behaviour** (three fires, 0.06): its extinguishers move cleanly (back-and-forth 19%), but its scouts search like those of the setups without a global critic (idle 43%, 161 stale cells, 54% of burning cells not in memory; `memory_critic`: 16%, 107, 35%) and it attends fewer fires at once (18% vs 32%). Its training-time evaluations plateau near 60% on three fires from 150k steps on, while `memory_critic` reaches 90-95%: more steps would not close the gap.
+- **Tuning that did not help** (each on `qmix_clear`, 5 seeds): a 20k replay buffer (−17 points on three fires), exploration decaying over 150k steps instead of 10k (−39), target sync every 200 updates instead of 50 (−12). Folding the shaping terms into QMIX's one team reward also made it worse, all of them (−13, 0/5 seeds) or only the extinguishers' coverage term (−14); these options were removed (code and runs in `nibi/archive/qmix-variants/`).
+- **Running** (results pending): n-step returns (`qmix_nstep5`, `qmix_nstep10`), recurrent agent networks trained on whole episodes (`qmix_rnn`), a small share of shaping (`qmix_shaping`, 0.1x), and double-Q targets (`qmix_double`), each one change on `qmix`.
+
 ## 5. Open work
 
 Done since the first version of this list: the meta-map and global-state critic (task 6; 4.10-4.13), IPPO vs MAPPO with 5 seeds and 100-episode evaluations (4.11, 4.20), division of labour measured on the true fire (4.14-4.15), scout search, house protection, realistic fire, fair house placement (4.16-4.19), the core comparison on the final environment (4.20), and the AI tool disclosure (`AI_USAGE.md`).
 
-- **QMIX** (teammate's implementation, in progress): run it as another algorithm on `core-realistic`; its mixer can use the same global state as `mappo_global`.
+- **QMIX's learning signal** (4.20): QMIX ranks with the setups without a global-state critic; the n-step, recurrent, shaping-share and double-Q arms are running.
 - **Unseen spread** is the largest remaining gap on the final environment (three fires at 0.08: 72% vs the oracle's 100%), then division of labour (attended 32% vs 45%).
 - **Stale remembered fire** (4.20): forgetting remembered fire once its cell goes stale would remove the 5-9% of reports that point at burnt-out fire; it changes the environment, so every final-environment run would need retraining.
 - **One shared network per role** (with an agent-id input: three times the experience per update for the extinguisher policy; the proposal's "one network per role").
