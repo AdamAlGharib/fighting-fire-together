@@ -1,4 +1,4 @@
-"""Re-evaluate finished runs on a larger, fresh test set (report notes 4.10-4.14).
+"""Re-evaluate finished runs on a larger, fresh test set (report notes 4.10-4.20).
 
 Training-time evaluations use 20 episodes per scenario from seed 10000, on the
 curriculum scenarios themselves: fixed ignition tiles (stages 1-3) and fixed
@@ -45,31 +45,20 @@ SEED = 20000
 ROOT = RUNS / "200k"
 # (better, baseline) pairs to compare per seed, when both arms exist.
 PAIRS = [
+    # Communication and centralized training (4.10-4.11, and on the final environment 4.20).
     ("memory_critic", "nearest"), ("memory", "nearest"), ("view", "nearest"),
     ("memory", "view"), ("view_critic", "view"), ("memory_critic", "memory"),
     ("memory_critic", "view_critic"), ("ippo_memory", "ippo_nearest"),
     ("memory_critic", "ippo_memory"), ("memory", "ippo_memory"), ("nearest", "ippo_nearest"),
-    # Messages vs targets (4.12): change one source at a time from either corner.
-    ("msg_memory_tgt_view", "view_critic"), ("msg_view_tgt_memory", "view_critic"),
-    ("memory_critic", "msg_memory_tgt_view"), ("memory_critic", "msg_view_tgt_memory"),
-    # Critic ablation (4.13), against the full memory_critic and the concatenated-obs critic.
-    ("memory_critic", "critic_no_fires"), ("memory_critic", "critic_no_positions"),
-    ("critic_no_fires", "memory"), ("critic_no_positions", "memory"),
-    # Intent messages (4.14), against the same setup without them.
-    ("intent_movement", "memory_critic"), ("intent_learned", "memory_critic"),
-    ("intent_learned", "intent_movement"),
-    # Work splitting (4.15, 300k): against the control at the same budget, and the combination.
+    # Work splitting (4.15).
     ("rebalanced", "memory_critic"),
     # Scout search (4.16): each scout fix against the control.
     *[(arm, "memory_critic") for arm in ("scouts_move", "scouts_explore", "scouts_explore_move",
                                          "scouts_explore_high", "scouts_coverage",
                                          "scouts_explore_move_mid", "scouts_explore_move_high")],
-    # House protection (4.17-4.18): threat inputs against the control, the scout fix against the
-    # control, and the house-aware options on top of the scout fix.
-    ("threat_reports", "memory_critic"), ("threat_targets", "memory_critic"),
-    ("scouts", "memory_critic"), ("scouts_threat", "scouts"), ("scouts_penalty", "scouts"),
-    ("scouts_threat_penalty", "scouts"),
-    # House clearance (4.19): the joint option against the control and against threat reports alone.
+    # Houses (4.17-4.19): house-aware options against the control and on top of the scout fix.
+    ("threat_reports", "memory_critic"), ("scouts", "memory_critic"),
+    ("scouts_threat", "scouts"), ("scouts_penalty", "scouts"), ("scouts_threat_penalty", "scouts"),
     ("scouts_threat", "memory_critic"), ("scouts_threat", "threat_reports"),
 ]
 # Outcomes summarized per arm: (reeval.json key, title, scale for display, unit of differences).

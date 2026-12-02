@@ -1,10 +1,9 @@
 """Jitter study (report notes 4.8): coverage weight and extinguisher coordination.
 
 Arms differ only in the options listed in ``ARMS``; every arm masks wait steps
-to STILL (always on in the environment). Runs train in parallel, then each is
-diagnosed with ``studies.diagnostics`` and a summary is written:
+to STILL (always on in the environment). Runs train in parallel, then a summary is written:
 
-    outputs/runs/100k/<study>/<arm>_seed<seed>/   model, training.json, diagnostics
+    outputs/runs/100k/<study>/<arm>_seed<seed>/   model, training.json
     outputs/runs/100k/<study>/summary.md
     outputs/logs/100k/<study>/<arm>_seed<seed>.log
 
@@ -20,8 +19,6 @@ import json
 import statistics
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-
-from fighting_fire_together.studies.diagnostics import diagnose
 
 from fighting_fire_together.curriculum import parse_curriculum
 from fighting_fire_together.paths import run_directory
@@ -69,8 +66,6 @@ def run_arm(study: str, arm: str, seed: int, algorithm: str) -> Path:
         **SETTINGS["env_config"],
         **ARMS[arm],
     )
-    report = diagnose(output / "model.pt", SETTINGS["eval_episodes"], SETTINGS["eval_seed"], True)
-    (output / "extinguisher-diagnostics.txt").write_text(report + "\n")
     return output
 
 

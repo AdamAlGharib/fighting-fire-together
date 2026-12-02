@@ -9,19 +9,13 @@ clusters, each ``[has_target, centre_x, centre_y, size]``, largest first:
   the scout is free to search elsewhere.
 
 Extinguisher coverage targets become the clusters of every fire the
-extinguishers know about, each weighted by its size. ``target_source`` (default:
-the same as ``report_source``) chooses separately which fires the targets
-include, so messages and reward shaping can be varied independently (the
-messages-vs-targets study, report notes 4.12). With
-``global_critic_state`` the environment also exposes a privileged global state
-for centralized critics (algorithm ``mappo_global``); actors never see it.
-``global_state_drop`` zeroes named parts of it (critic ablation, report notes 4.13).
+extinguishers know about (from the same source as the reports), each weighted by
+its size. With ``global_critic_state`` the environment also exposes a privileged
+global state for centralized critics (algorithm ``mappo_global``); actors never see it.
 
-Houses (report notes 4.16): with ``threat_reports`` each report also carries how close the
+Houses (report notes 4.17): with ``threat_reports`` each report also carries how close the
 cluster is to the nearest building, ``1 / (1 + d)`` with ``d`` the Chebyshev distance in tiles
-from its centre (building locations are map knowledge); with ``threat_weight`` w > 0 a
-cluster's coverage target counts ``size * (1 + w * threat)`` times, so fires near buildings
-weigh more.
+from its centre (building locations are map knowledge).
 
 Select with ``variant="clusters"`` in the environment config (``env.make_env``).
 """
@@ -38,7 +32,6 @@ from .env import BURNING, BURNT, FightingFireTogetherEnv
 
 REPORT_SOURCES = ("view", "memory")
 GLOBAL_CLUSTERS = 5  # Fire clusters in the global state.
-GLOBAL_PARTS = ("fires", "positions", "buildings", "reports", "time")
 SIZE_SCALE = 9  # Cluster sizes are given in units of one 3x3 suppression square.
 
 
@@ -76,35 +69,21 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         self,
         *,
         report_source: str = "memory",
-        target_source: str | None = None,
         cluster_radius: int = 2,
         cluster_slots: int = 3,
         global_critic_state: bool = False,
-        global_state_drop: tuple[str, ...] | list[str] = (),
         threat_reports: bool = False,
-        threat_weight: float = 0.0,
         **kwargs: Any,
     ) -> None:
         if report_source not in REPORT_SOURCES:
             raise ValueError(f"report_source must be one of {REPORT_SOURCES}")
-        target_source = report_source if target_source is None else target_source
-        if target_source not in REPORT_SOURCES:
-            raise ValueError(f"target_source must be one of {REPORT_SOURCES}")
         if cluster_radius < 0 or cluster_slots < 1:
             raise ValueError("cluster_radius must be >= 0 and cluster_slots >= 1")
         self.report_source = report_source
-        self.target_source = target_source
         self.cluster_radius = cluster_radius
         self.cluster_slots = cluster_slots
         self.global_critic_state = global_critic_state
-        unknown = set(global_state_drop) - set(GLOBAL_PARTS)
-        if unknown:
-            raise ValueError(f"global_state_drop: unknown parts {sorted(unknown)}; choose from {GLOBAL_PARTS}")
-        self.global_state_drop = tuple(global_state_drop)
-        if threat_weight < 0:
-            raise ValueError("threat_weight must be nonnegative")
         self.threat_reports = threat_reports
-        self.threat_weight = threat_weight
         super().__init__(**kwargs)
 
         interior = self.size - 2
@@ -185,7 +164,7 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         """Centres of the clusters of every fire the extinguishers know about.
 
         Known fires: those in an extinguisher's view, plus, with communication, the
-        scouts' current views (``target_source="view"``) or the shared memory as
+        scouts' current views (``report_source="view"``) or the shared memory as
         refreshed this step (``"memory"``). A cluster of n fires appears n times, so it weighs n in the
         coverage loss.
         """
@@ -194,7 +173,7 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         known = burning & extinguishers
         if self.communication_enabled:
             scouts = self._view_union(range(self.scout_count))
-            if self.target_source == "memory":
+            if self.report_source == "memory":
                 memory = self._known_fire.copy()
                 observed = scouts | extinguishers
                 memory[observed] = burning[observed]  # Same as after this step's update.
@@ -203,8 +182,7 @@ class ClusterReportEnv(FightingFireTogetherEnv):
                 known |= burning & scouts
         targets = []
         for x, y, size in cluster_fires(cells_of(known), self.cluster_radius):
-            weight = size + round(self.threat_weight * size * self.threat(x, y)) if self.threat_weight else size
-            targets += [(x, y)] * weight
+            targets += [(x, y)] * size
         return targets
 
     def reset(self, **kwargs: Any):
@@ -247,19 +225,6 @@ class ClusterReportEnv(FightingFireTogetherEnv):
             [(states == BURNING).sum() / interior, self.upstream.step_count / self.upstream.max_steps],
             dtype=np.float32,
         )
-        # Ablation: zero the named parts (shapes stay the same, so the critic's size does not change).
-        drop = set(self.global_state_drop)
-        if "fires" in drop:
-            clusters[:] = 0
-            summary[0] = 0
-        if "positions" in drop:
-            positions[:] = 0
-        if "buildings" in drop:
-            buildings[:] = 0
-        if "reports" in drop:
-            reports[:] = 0
-        if "time" in drop:
-            summary[1] = 0
         return np.concatenate(
             [
                 clusters.ravel(),

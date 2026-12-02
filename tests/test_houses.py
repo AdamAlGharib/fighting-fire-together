@@ -95,10 +95,10 @@ def test_a_house_is_lost_once_any_of_its_tiles_burns():
         env.close()
 
 
-def test_threat_reports_and_weighted_targets():
+def test_threat_reports_say_how_close_a_cluster_is_to_a_house():
     options = {"variant": "clusters", "report_source": "view", "size": 15, "fire_stage": "1",
                "alpha": 0.0, "random_spawn": True, "building_shapes": SHAPES}
-    env = make_env(**options, threat_reports=True, threat_weight=2.0)
+    env = make_env(**options, threat_reports=True)
     plain = make_env(**options)
     try:
         for e in (env, plain):
@@ -111,11 +111,6 @@ def test_threat_reports_and_weighted_targets():
         features = env.report_features(messages)
         assert features.shape == (3, 2) and features[0].tolist() == [1.0, 1.0] and not features[1].any()
         assert plain.report_features(messages).shape == (3, 1)  # Unchanged without the option.
-        # A one-fire cluster on a building counts 1 + 2 * 1 = 3 times as a coverage target.
-        for e in (env, plain):
-            e.upstream.agents[e.scout_count].pos = np.asarray((bx, by))
-            set_fire(e, burning={(bx, by)})
-        assert len(env.coverage_targets()) == 3 and len(plain.coverage_targets()) == 1
     finally:
         env.close()
         plain.close()

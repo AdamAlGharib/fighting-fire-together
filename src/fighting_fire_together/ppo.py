@@ -69,9 +69,6 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
                     # share_positions), scaled so 1 = every other extinguisher.
                     obs.get("closer_teammates", np.zeros(0)).astype(np.float32)
                     / max(1, env.extinguisher_count - 1),
-                    # Optional, per report: teammates' announced intents and ETAs
-                    # (variant "intent"), already scaled to [0, 1].
-                    obs.get("intents", np.zeros(0)).astype(np.float32).ravel(),
                     obs["action_mask"].astype(np.float32),
                 ]
             ).astype(np.float32)

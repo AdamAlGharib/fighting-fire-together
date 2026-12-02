@@ -1,7 +1,5 @@
 """The studies package: registry of the meta-map studies and the analysis tools."""
 
-import pytest
-
 from fighting_fire_together.studies.meta_map import STUDIES, arm_spec, run_folder, study_budget
 
 
@@ -32,14 +30,30 @@ def test_every_registered_arm_builds_its_environment():
             assert "variant" not in base_env_config(config)
 
 
-@pytest.mark.parametrize("source", ["movement", "learned"])
-def test_diagnostics_decode_moves_of_intent_actions(tmp_path, source):
-    from fighting_fire_together.curriculum import Stage
-    from fighting_fire_together.studies.diagnostics import diagnose
-    from fighting_fire_together.training import train
+def test_behaviour_measures_every_role_for_any_policy():
+    from fighting_fire_together.studies import behaviour
+    from fighting_fire_together.studies.meta_map import FINAL_SETUP, SETTINGS
 
-    options = {"variant": "intent", "intent_source": source, "report_source": "memory",
-               "global_critic_state": True, "share_positions": True, "agent_coverage": True}
-    train("mappo_global", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, rollout_steps=16,
-          eval_episodes=1, size=9, max_steps=20, **options)
-    assert "Extinguisher movement turns" in diagnose(tmp_path / "model.pt", 1, 0, True)
+    config = {**SETTINGS["env_config"], **FINAL_SETUP, "max_steps": 30}
+    for policy in (behaviour.RandomPolicy(), behaviour.GreedyScoutPolicy()):
+        recorder = behaviour.BehaviourRecorder()
+        from fighting_fire_together.evaluation import run_episodes
+        run_episodes(policy, config, ("3", 0.06), episodes=2, seed=0, recorder=recorder)
+        for metric in ("idle", "at_wall", "rescanned", "stale_cells", "attended"):
+            values = recorder.values[metric]
+            assert values and all(v >= 0 for v in values)
+        assert sum(len(v) for v in recorder.houses.values()) == 2 * 3  # Every house, every episode.
+
+
+def test_greedy_scout_searches_more_than_random_movement():
+    from fighting_fire_together.studies import behaviour
+    from fighting_fire_together.studies.meta_map import FINAL_SETUP, SETTINGS
+
+    config = {**SETTINGS["env_config"], **FINAL_SETUP, "max_steps": 40, "alpha": 0.0}
+    rescanned = {}
+    for name, policy in (("random", behaviour.RandomPolicy()), ("greedy", behaviour.GreedyScoutPolicy())):
+        recorder = behaviour.BehaviourRecorder()
+        from fighting_fire_together.evaluation import run_episodes
+        run_episodes(policy, config, ("1", 0.0), episodes=2, seed=0, recorder=recorder)
+        rescanned[name] = sum(recorder.values["rescanned"])
+    assert rescanned["greedy"] > rescanned["random"]

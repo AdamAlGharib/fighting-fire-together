@@ -120,7 +120,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
         random_spawn: bool = False,
         agent_coverage: bool = False,
         share_positions: bool = False,
-        suppression_credit: float = 0.0,
         building_shapes: list | tuple | None = None,
         scouts_always_move: bool = False,
         building_clearance: int = 1,
@@ -179,9 +178,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.random_spawn = random_spawn
         self.agent_coverage = agent_coverage
         self.share_positions = share_positions
-        if suppression_credit and not agent_coverage:
-            raise ValueError("suppression_credit is per extinguisher: it needs agent_coverage=True")
-        self.suppression_credit = suppression_credit
         self.messages = np.zeros((scout_count, 3), dtype=np.int64)
         self.building_positions: set[tuple[int, int]] = set()
         self._lost_buildings = 0
@@ -409,25 +405,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 for j in others
             )
         return result
-
-    def unique_suppression(self, states: np.ndarray) -> np.ndarray:
-        """Per extinguisher: burning tiles in its 3x3 square that no teammate's square covers.
-
-        With ``suppression_credit`` w, each extinguisher earns w per such tile on top of the
-        team reward (which already counts every suppressed tile once): fire it alone puts out
-        is credited to it, while doubling up on a fire a teammate is already clearing earns
-        nothing extra. This is the per-step difference reward of suppression, since without
-        extinguisher k exactly these tiles would stay burning.
-        """
-        squares = []
-        for i in range(self.scout_count, self.agent_count):
-            x, y = self.agent_position(i)
-            square = np.zeros_like(states, dtype=bool)
-            square[y - 1 : y + 2, x - 1 : x + 2] = True
-            squares.append(square)
-        covered = np.sum(squares, axis=0)
-        burning = states == BURNING
-        return np.asarray([int((burning & square & (covered == 1)).sum()) for square in squares])
 
     def scout_coverage_loss(self) -> float:
         """Scouts: stale cells (see stale_after) against each scout's view."""
@@ -758,7 +735,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
         # Extinguishers clear every burning tile in their 3x3 square. Agents never
         # stand on walls, so the square is always inside the grid.
         states = self.tree_states()
-        unique_cleared = self.unique_suppression(states) if self.suppression_credit else None
         for i in range(self.scout_count, self.agent_count):
             x, y = self.agent_position(i)
             for row, col in np.argwhere(states[y - 1 : y + 2, x - 1 : x + 2] == BURNING):
@@ -820,11 +796,6 @@ class FightingFireTogetherEnv(gym.Wrapper):
                     if i < self.scout_count
                     else extinguisher_shaping[i - self.scout_count]
                 )
-                + (
-                    self.suppression_credit * unique_cleared[i - self.scout_count]
-                    if unique_cleared is not None and i >= self.scout_count
-                    else 0.0
-                )
             )
             for i in range(self.agent_count)
         }
@@ -851,7 +822,7 @@ def base_env_config(config: dict[str, Any]) -> dict[str, Any]:
     """The part of a (variant's) environment config the base environment accepts.
 
     For references such as random movement and the oracle, which play the same episodes in
-    the base environment: variant-only options (``variant``, cluster and intent options) are
+    the base environment: variant-only options (``variant``, cluster options) are
     dropped. Derived from the base constructor, so new variant options need no list update.
     """
     accepted = inspect.signature(FightingFireTogetherEnv.__init__).parameters

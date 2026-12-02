@@ -71,29 +71,6 @@ def test_coverage_targets_are_size_weighted_cluster_centres():
         env.close()
 
 
-@pytest.mark.parametrize(
-    ("report_source", "target_source", "reported", "targeted"),
-    [("memory", "view", True, False), ("view", "memory", False, True), ("memory", None, True, True)],
-)
-def test_target_source_varies_coverage_targets_independently_of_reports(
-    report_source, target_source, reported, targeted
-):
-    env = make(report_source=report_source, target_source=target_source)
-    try:
-        env.reset(seed=0)
-        for i, pos in enumerate([(7, 7), (1, 9), (1, 1), (2, 1), (1, 2)]):
-            place(env, i, pos)  # Scout 0 on the fire; extinguishers far away.
-        set_burning(env, {(7, 7), (8, 7), (7, 8)})
-        env._update_memory(env.tree_states())
-        place(env, 0, (1, 5))  # The scout moves on; nobody sees the fire now.
-        assert (env.hand_coded_messages()[0].tolist() == [1, 7, 7, 3]) == reported
-        assert env.coverage_targets() == ([(7, 7)] * 3 if targeted else [])
-        with pytest.raises(ValueError):
-            make(target_source="radio")
-    finally:
-        env.close()
-
-
 def test_cluster_reports_flow_through_step_and_observations():
     env = make(share_positions=True, global_critic_state=True)
     try:
@@ -143,26 +120,3 @@ def test_global_state_critic_trains_saves_and_evaluates(tmp_path):
     with pytest.raises(ValueError, match="global_critic_state"):
         train("mappo_global", curriculum=[Stage("1", 0.03, 16)], output=tmp_path / "x",
               rollout_steps=16, eval_episodes=1, size=9, max_steps=20, variant="clusters")
-
-
-def test_global_state_drop_zeroes_only_the_named_parts():
-    full = make(global_critic_state=True)
-    ablated = make(global_critic_state=True, global_state_drop=("fires", "positions"))
-    try:
-        for env in (full, ablated):
-            env.reset(seed=0)
-            for i, pos in enumerate([(7, 7), (1, 9), (1, 1), (2, 1), (1, 2)]):
-                place(env, i, pos)
-            set_burning(env, {(7, 7), (8, 7), (7, 8)})
-        a, b = full.global_state(), ablated.global_state()
-        assert a.shape == b.shape
-        fires, positions = slice(0, 20), slice(20, 30)
-        assert a[fires].any() and a[positions].any()
-        assert not b[fires].any() and not b[positions].any()
-        assert b[-1] == a[-1] and b[-2] == 0  # Time kept; burning fraction is a fire part.
-        assert np.array_equal(a[30:-2], b[30:-2])  # Buildings and reports untouched.
-        with pytest.raises(ValueError):
-            make(global_critic_state=True, global_state_drop=("weather",))
-    finally:
-        full.close()
-        ablated.close()

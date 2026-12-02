@@ -1,64 +1,46 @@
-"""Meta-map studies (report notes 4.10-4.18): every arm trained on the same larger task.
+"""Study registry (report notes 4.10-4.20): every arm trained on the same larger task.
 
-All studies share one setup: map size 21, 150-step limit, 200k-step curriculum (50k per
-stage), and the best settings so far (wait-step mask, coverage weight 0.5, position
-sharing, per-extinguisher rewards). They differ only in their arms (``STUDIES``):
+All arms share one setup (``SETTINGS``): map size 21, 150-step limit, two scouts and three
+extinguishers, and the training fixes of 4.8 (wait-step mask, coverage weight 0.5, position
+sharing, per-extinguisher rewards). Studies follow the project's development, old fire first:
 
+Old fire (beta 0.99, 3-step cooldown, 1x1 houses unless stated):
 - cluster-study (4.10): what scouts report and what the critic sees
-    nearest        one fire tile per scout (the original protocol), MAPPO
-    view           clusters of the fires scouts see now, as reports and targets
-    memory         clusters of the scouts' shared memory (team meta-map)
-    view_critic    view, plus MAPPO critics on the privileged global state
-    memory_critic  memory, plus MAPPO critics on the privileged global state
-- ippo-cluster-study (4.11): the same without centralized training
-    ippo_nearest, ippo_memory
-- source-study (4.12): messages vs coverage targets, on memory_critic
-    msg_memory_tgt_view, msg_view_tgt_memory   (the other two corners: view_critic, memory_critic)
-- critic-ablation (4.13): parts of memory_critic's global state zeroed
-    critic_no_fires, critic_no_positions
-- intent-study (4.14): extinguishers announce "I'm going to this fire, ETA N" (intent.py)
-    intent_movement (inferred from moves), intent_learned (chosen by the policy)
-- work-splitting (4.15): three fires at 300k steps, all on memory_critic
-    memory_critic (control, default curriculum scaled to 300k), rebalanced (half the budget
-    on three fires, incl. three fires at random tiles)
-- scout-search (4.16) and house-protection (4.17): rectangular houses (2x2, 2x3, 1x2; lost when
-    any tile burns), 300k steps, on memory_critic, sharing one control run (memory_critic; its
-    folder lives in scout-search, house-protection links to it)
-    scout-search, scouts hovering and hugging walls: scouts_move (scouts cannot choose STILL),
-    scouts_explore (exploration reward 5x), scouts_explore_move (both), scouts_explore_high
-    (exploration 15x), scouts_coverage (scout coverage shaping 5x),
-    scouts_explore_move_mid / _high (no STILL + exploration 10x / 15x: balancing searching
-    against firefighting)
-    house-protection: threat_reports (reports say how close a fire is to a house),
-    threat_targets (threat reports + coverage targets weighted toward houses); round 2 on the
-    chosen scout fix (exploration 0.3, no STILL): scouts (that base, linked to scout-search's
-    scouts_explore_move_high), scouts_threat, scouts_penalty (house loss 50 instead of 20),
-    scouts_threat_penalty
-- realistic-fire (4.18): the same houses on calibrated fire dynamics (fire_dynamics.py): tiles
-    burn ~20 steps (beta 0.95), extinguished ground protected 15 steps. memory_critic (control),
-    scouts (the chosen scout fix), scouts_threat, scouts_penalty, scouts_threat_penalty
-- house-clearance (4.19): realistic fire, rectangular houses kept 3 tiles from every fire start
-    and from each other (building_clearance). memory_critic (control), threat_reports, scouts_threat
-    (scout fix + threat reports)
-- core-realistic (4.20): the 4.10-4.11 comparison on the house-clearance environment at 300k:
-    nearest, memory, ippo_memory, ippo_nearest, memory_critic (linked to house-clearance's control)
+    nearest (one fire tile per scout), view (clusters in view), memory (clusters of the shared
+    memory: the meta-map), view_critic / memory_critic (plus a critic on the global state)
+- ippo-cluster-study (4.11): ippo_nearest, ippo_memory (the same without centralized training)
+- work-splitting (4.15): 300k steps; memory_critic (control) vs rebalanced (half the budget on
+    three fires)
+- scout-search (4.16): rectangular houses; scouts idling and hugging walls. scouts_move (no
+    STILL), scouts_explore (exploration 0.1), scouts_explore_high (0.3), scouts_coverage, and no
+    STILL plus exploration 0.1 / 0.2 / 0.3 (scouts_explore_move, _mid, _high = SCOUT_BASE)
+- house-protection (4.17): threat_reports (reports say how close a fire is to a house); on
+    SCOUT_BASE: scouts, scouts_threat, scouts_penalty (house loss 50), scouts_threat_penalty.
+    Its memory_critic and scouts folders are links to scout-search's runs.
+
+Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
+- realistic-fire (4.18): memory_critic, scouts, scouts_threat, scouts_penalty, scouts_threat_penalty
+- house-clearance (4.19): FINAL_ENV (houses 3 tiles from fire starts and each other).
+    memory_critic, threat_reports, scouts_threat
+- core-realistic (4.20): the 4.10-4.11 comparison on FINAL_ENV: nearest, memory, ippo_nearest,
+    ippo_memory, memory_critic (links to house-clearance's control)
 
 An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
 of a study share one budget.
 
-    outputs/runs/200k/<study>/<arm>_seed<seed>/   model, training.json, diagnostics
-    outputs/runs/200k/<study>/summary.md
-    outputs/logs/200k/<study>/<arm>_seed<seed>.log
+    outputs/runs/<budget>/<study>/<arm>_seed<seed>/   model, training.json, analysis files
+    outputs/runs/<budget>/<study>/summary.md
+    outputs/logs/<budget>/<study>/<arm>_seed<seed>.log
 
-    python -m fighting_fire_together.studies.meta_map --study cluster-study --seeds 7,8      # all arms, in parallel
-    python -m fighting_fire_together.studies.meta_map --study intent-study --arms intent_learned --seeds 7 --no-summary
-    python -m fighting_fire_together.studies.meta_map --study intent-study --seeds 7,8,9,10,11 --summarize
-    python -m fighting_fire_together.studies.meta_map --study work-splitting --seeds 7,8 --list-runs   # run folders
+    python -m fighting_fire_together.studies.meta_map --study core-realistic --seeds 7,8      # all arms, in parallel
+    python -m fighting_fire_together.studies.meta_map --study core-realistic --arms nearest --seeds 7 --no-summary
+    python -m fighting_fire_together.studies.meta_map --study core-realistic --seeds 7,8,9,10,11 --summarize
+    python -m fighting_fire_together.studies.meta_map --study core-realistic --seeds 7,8 --list-runs   # run folders
 
 On a cluster, run one arm and seed per job (``--no-summary``), then ``--summarize`` once
 all jobs are done. Each run uses one CPU thread; a GPU does not help (small networks,
-CPU-bound simulation). Fresh-episode and held-out evaluation: ``studies.reevaluation``;
-division of labour: ``studies.separation``.
+CPU-bound simulation). Outcomes on fresh episodes: ``studies.reevaluation``; how the agents
+behave: ``studies.behaviour``.
 """
 
 from __future__ import annotations
@@ -68,8 +50,6 @@ import json
 import statistics
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-
-from fighting_fire_together.studies.diagnostics import diagnose
 
 from fighting_fire_together.curriculum import parse_curriculum
 from fighting_fire_together.evaluation import evaluation_suite
@@ -101,7 +81,6 @@ SETTINGS = {
 CLUSTERS = {"variant": "clusters", "cluster_radius": 2, "cluster_slots": 3}
 GLOBAL_CRITIC = {"global_critic_state": True}
 MEMORY_CRITIC = {**CLUSTERS, "report_source": "memory", **GLOBAL_CRITIC}  # Best setup of 4.10.
-INTENT = {**MEMORY_CRITIC, "variant": "intent"}
 # Work-splitting study (4.15): 1.5x the budget. The control scales the default curriculum; the
 # rebalanced one spends half the budget on three fires (fixed and random tiles) while every
 # other scenario keeps at least 45k steps (the default gives each 50k at 200k).
@@ -114,10 +93,10 @@ HOUSES_CONTROL = ("mappo_global", HOUSES, CURRICULUM_300K)
 SCOUT_BASE = {**HOUSES, "explore_weight": 0.3, "scouts_always_move": True}
 # Calibrated fire (4.18): burn ~20 steps instead of ~100; extinguished ground safe for 15 steps.
 REALISTIC_FIRE = {"beta": 0.95, "reignition_cooldown": 15}
-# House clearance (4.19): no house within 3 tiles of a fire start, houses at least 3 tiles apart.
-CLEAR_HOUSES = {**HOUSES, **REALISTIC_FIRE, "building_clearance": 3}
-# Core comparison on that environment (4.20): the 4.10-4.11 arms, every other setting unchanged.
-CLEAR_ENV = {k: v for k, v in CLEAR_HOUSES.items() if k not in MEMORY_CRITIC}
+# The final environment (4.19): realistic fire, rectangular houses kept 3 tiles from every fire
+# start and from each other. FINAL_SETUP adds the best method (memory reports, global critic).
+FINAL_ENV = {"building_shapes": HOUSES["building_shapes"], **REALISTIC_FIRE, "building_clearance": 3}
+FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
 STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTINGS[, curriculum])
     "cluster-study": {
         "nearest": ("mappo", {}),
@@ -129,20 +108,6 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
     "ippo-cluster-study": {
         "ippo_nearest": ("ippo", {}),
         "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory"}),
-    },
-    "source-study": {
-        "msg_memory_tgt_view": ("mappo_global", {**MEMORY_CRITIC, "target_source": "view"}),
-        "msg_view_tgt_memory": (
-            "mappo_global", {**MEMORY_CRITIC, "report_source": "view", "target_source": "memory"}),
-    },
-    "critic-ablation": {
-        "critic_no_fires": ("mappo_global", {**MEMORY_CRITIC, "global_state_drop": ["fires"]}),
-        "critic_no_positions": (
-            "mappo_global", {**MEMORY_CRITIC, "global_state_drop": ["positions"]}),
-    },
-    "intent-study": {
-        "intent_movement": ("mappo_global", {**INTENT, "intent_source": "movement"}),
-        "intent_learned": ("mappo_global", {**INTENT, "intent_source": "learned"}),
     },
     "work-splitting": {
         "memory_critic": ("mappo_global", MEMORY_CRITIC, CURRICULUM_300K),
@@ -165,8 +130,6 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
     "house-protection": {
         "memory_critic": HOUSES_CONTROL,  # The same run as scout-search's control (linked folder).
         "threat_reports": ("mappo_global", {**HOUSES, "threat_reports": True}, CURRICULUM_300K),
-        "threat_targets": (
-            "mappo_global", {**HOUSES, "threat_reports": True, "threat_weight": 2.0}, CURRICULUM_300K),
         # Round 2, on the chosen scout fix. "scouts" is scout-search's scouts_explore_move_high
         # (linked folders, not retrained).
         "scouts": ("mappo_global", SCOUT_BASE, CURRICULUM_300K),
@@ -191,20 +154,20 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
             CURRICULUM_300K),
     },
     "house-clearance": {
-        "memory_critic": ("mappo_global", CLEAR_HOUSES, CURRICULUM_300K),
-        "threat_reports": ("mappo_global", {**CLEAR_HOUSES, "threat_reports": True}, CURRICULUM_300K),
+        "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
+        "threat_reports": ("mappo_global", {**FINAL_SETUP, "threat_reports": True}, CURRICULUM_300K),
         "scouts_threat": (
             "mappo_global",
-            {**CLEAR_HOUSES, "explore_weight": 0.3, "scouts_always_move": True, "threat_reports": True},
+            {**FINAL_SETUP, "explore_weight": 0.3, "scouts_always_move": True, "threat_reports": True},
             CURRICULUM_300K),
     },
     "core-realistic": {
-        "nearest": ("mappo", CLEAR_ENV, CURRICULUM_300K),
-        "memory": ("mappo", {**CLUSTERS, "report_source": "memory", **CLEAR_ENV}, CURRICULUM_300K),
-        "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory", **CLEAR_ENV}, CURRICULUM_300K),
-        "ippo_nearest": ("ippo", CLEAR_ENV, CURRICULUM_300K),
+        "nearest": ("mappo", FINAL_ENV, CURRICULUM_300K),
+        "memory": ("mappo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
+        "ippo_nearest": ("ippo", FINAL_ENV, CURRICULUM_300K),
+        "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
         # Same as house-clearance's control: its run folders are linked here, not retrained.
-        "memory_critic": ("mappo_global", CLEAR_HOUSES, CURRICULUM_300K),
+        "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
     },
 }
 CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
@@ -244,8 +207,6 @@ def run_arm(study: str, arm: str, seed: int) -> Path:
         replay=SETTINGS["replay"],
         **{**SETTINGS["env_config"], **options},  # An arm may override a base setting.
     )
-    report = diagnose(output / "model.pt", SETTINGS["eval_episodes"], SETTINGS["eval_seed"], True)
-    (output / "extinguisher-diagnostics.txt").write_text(report + "\n")
     return output
 
 
