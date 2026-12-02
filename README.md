@@ -13,7 +13,7 @@ The wrapper adds the deck's proposed rules:
 - Scout messages use a shared coordinate format and arrive to extinguishers on the next step. The environment supports multiple scouts and extinguishers.
 - Each scout sends `[has_target, global_x, global_y]`, with x increasing east and y increasing south. `[1, 12, 4]` reports a fire at grid coordinate `(12, 4)`; `[0, 0, 0]` reports no visible fire. Receivers do not need the scout's location. The message describes the state before the movement action and is delivered in the next observation; the fire can change before the receiver arrives.
 - Use `env.hand_coded_messages()` after reset or a step to select the nearest visible fire per scout, then pass that dictionary as `action["messages"]`. The helper respects scout view radius. `encode_hand_coded_message(visible_global_fire_positions, scout_position)` also supports callers that already have visible fire coordinates. Policies must call these helpers explicitly; random action sampling does not produce hand-coded reports.
-- This replaces the previous direction symbols and `message_count` option. Message actions have three integers per scout and received messages have shape `(scout_count, 3)`. Existing policies/checkpoints expecting compass symbols must be updated. Future learned symbolic messages will require a separate protocol.
+- Default coordinate reports have shape `(scout_count, 3)`. The optional five-symbol study channel uses a separate protocol (see [Five-symbol communication](#five-symbol-communication)).
 - Set `communication_enabled=False` to remove scout message actions and deliver only neutral message observations. This is an explicit no-communication mode, not a special message token.
 - Fire spreads according to `alpha` (default 0.06) and burns out according to `beta`; episodes end when fire is out, all forest is lost, or the step limit is reached.
 - Buildings are placed as high-value assets; losing one incurs a configurable penalty (default 20). A building is lost once burnt, or if it is still burning when the step limit ends the episode.
@@ -49,6 +49,7 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `report.py` | Markdown evaluation table and training-curve figure from `training.json` |
 | `paths.py` | Output layout: `outputs/runs/<budget>/<run>/` and matching `outputs/logs/` |
 | `clustering.py` | Environment variant `"clusters"` (the meta-map): scouts report fire clusters from their view or the team's shared memory (`report_source`), optionally with each cluster's closeness to a house (`threat_reports`); optional privileged global state for centralized critics |
+| `communication.py` | Environment variant `"symbols"`: matched empty, hand-coded, and learned scout inboxes |
 | `mappo_global.py` | MAPPO whose critics read that global state (`mappo_global`) |
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
 | `studies/` | The experiments behind `docs/report_notes.md`, one module each (see [Studies](#studies)) |
@@ -59,7 +60,7 @@ The upstream source revision is pinned in `pyproject.toml`; record it with exper
 
 ## Planned comparisons
 
-Use the same environment settings, rollout budget, and seed list for IPPO (no communication), MAPPO (centralized training critic and decentralized execution), MAPPO with hand-coded messages, and MAPPO with learned messages. Compare forest saved, buildings saved, containment steps, and training cost at slow/moderate/fast spread rates. Shuffle scout messages at evaluation to measure whether the team relies on communication. QMIX without messages is an optional additional check. If learned communication stalls, use the documented fallback: hand-coded messages on a smaller map with slower fire.
+Compare IPPO, global-state MAPPO, and QMIX across empty, hand-coded, and learned five-symbol channels on the same wildfire settings, curriculum, training budget, and evaluation seeds. The communication pilot runs this matrix on one short curriculum. The meta-map remains a separate structured-reporting reference with more information per report.
 
 ## Attribution
 
@@ -67,7 +68,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. The available communication protocols are exact coordinates, meta-map cluster reports, and the optional five-symbol channel. IPPO, MAPPO, and QMIX support curriculum training and a fixed evaluation suite. A partially observing greedy baseline and tank refill remain open. The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -156,9 +157,30 @@ Note that:
 - `--sample-actions` supported only for PPO evaluation
 - The replay buffer is kept across curriculum scenario changes (`QMIXConfig.keep_buffer`, default on). The first implementation started a new buffer at every change; with curriculum replay that skipped about half of all updates and contained 13 points fewer three-fire episodes (report notes 4.20).
 
-Hand-coded messaging is used when communication is enabled. QMIX evaluation uses epsilon 0.
+QMIX defaults to hand-coded coordinates. With learned messages, the scout's Q-network scores each move–symbol pair, and replay stores the selected pair. QMIX evaluation uses epsilon 0.
 
 QMIX uses one scalar team reward. Combining role-specific shaping into that reward is not currently implemented.
+
+## Five-symbol communication
+
+Pass `--message-mode none`, `--message-mode hand-coded`, or `--message-mode learned`. The hand-coded sender reports the quadrant of its nearest visible fire. Symbol 0 means no fire and 1–4 mean NW, NE, SW, and SE. Learned senders can assign any meaning to the same five symbols. Each extinguisher receives one one-hot vector per scout on the next step. An all-zero vector is an empty inbox, distinct from symbol 0.
+
+IPPO and MAPPO sample a move–symbol pair and use its joint log probability. QMIX scores 25 pairs per scout, masks invalid movement for all five symbols, and uses those same IDs in replay and target estimation. Extinguishers still choose movement only. Checkpoints store the mode for evaluation. The symbol modes use the same scout memory rule and require coordinate-based coverage shaping and position sharing to be off.
+
+```bash
+# A single short QMIX run with learned symbols.
+python -m fighting_fire_together train --algorithm qmix --learned-messages \
+    --fire-stage 1 --steps 4096 --output outputs/qmix-symbols
+python -m fighting_fire_together evaluate --checkpoint outputs/qmix-symbols/model.pt
+
+# Matched pilot on Vlad's final map, fire dynamics, and house layouts.
+python -m fighting_fire_together.studies.communication_pilot \
+    --steps 4096 --seeds 7 8 --episodes 16 --workers 4 --output outputs/communication-pilot
+```
+
+The pilot uses the shared task reward and writes per-seed checkpoints, scores, and symbol counts. Its shuffle test replaces only the extinguishers' inboxes using reports from different episodes in the same scenario and movement phase. It also checks whether the greedy move changes at the same observation. A response to shuffled messages shows that the policy uses the channel, while a drop in containment or houses saved is evidence that the original messages helped.
+
+For a longer run of the same two-stage curriculum, set `--qmix-epsilon-decay-steps 10000` to keep Vlad's default exploration schedule rather than stretching it with the training budget. Pass one seed per cloud job with a distinct `--output` directory if jobs have separate time limits.
 
 ## Curriculum and fixed evaluation suite
 

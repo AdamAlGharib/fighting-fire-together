@@ -11,15 +11,17 @@ import numpy as np
 import torch
 
 from . import ippo, mappo, mappo_global  # noqa: F401 - registers the algorithms
+from .communication import SymbolReportEnv
 from .curriculum import Stage, scenario_label
-from .env import GLOBAL_STATE, make_env
+from .env import make_env
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
 from .policies import LearnedPolicy, QMIXPolicy
 from .ppo import PPOConfig, PPOLearner, encode_observations
-from .qmix import QMIXLearner, QMIXConfig, ReplayBuffer
+from .qmix import QMIXConfig, QMIXLearner, ReplayBuffer
 
 PROTOCOL = "global_fire_coordinates_v1"
+SYMBOL_PROTOCOL = "five_symbols_v1"
 ALGORITHMS = PPOLearner.registry
 
 
@@ -143,7 +145,7 @@ def train_ppo(
             for _ in range(min(rollout_steps, total_steps - step)):
                 actions, log_probs = learner.act(states)
                 values = learner.values(states)
-                action = env.joint_action({key: int(a) for key, a in actions.items()})
+                action = env.policy_action(actions)
                 observations, rewards, terminated, truncated, infos = env.step(action)
                 next_states = encode_observations(env, observations)
                 ended = torch.tensor(float(terminated or truncated))
@@ -203,7 +205,7 @@ def train_ppo(
 
         metadata = {
             "algorithm": algorithm,
-            "protocol": PROTOCOL,
+            "protocol": SYMBOL_PROTOCOL if isinstance(env, SymbolReportEnv) else PROTOCOL,
             "seed": seed,
             "steps": step,
             "env_config": env_config,
@@ -299,16 +301,17 @@ def train_qmix(
         observation_sizes = {
             key: len(state) for key, state in states.items()
         }
+        movement_spaces = env.action_space["moves"].spaces
+        symbol_counts = {key: count for key in movement_spaces if (count := env.symbol_count(key))}
         action_counts = {
-            key: int(env.action_space["moves"][key].n)
-            for key in states
-            if key != GLOBAL_STATE
+            key: int(space.n) * symbol_counts.get(key, 1) for key, space in movement_spaces.items()
         }
 
         learner = QMIXLearner(
             observation_sizes,
             action_counts,
             config=config,
+            symbol_counts=symbol_counts,
         )
         policy = QMIXPolicy(learner)
         buffer = ReplayBuffer(config.buffer_capacity)
@@ -335,9 +338,9 @@ def train_qmix(
                 + progress * (config.epsilon_end - config.epsilon_start)
             )
 
-            # Choose valid movements and attach hand-coded scout messages.
-            moves = learner.select_actions(states, epsilon)
-            action = env.joint_action(moves)
+            # Replay keeps the same IDs the Q-networks scored, including scout symbols.
+            actions = learner.select_actions(states, epsilon)
+            action = env.policy_action(actions)
 
             observations, _, terminated, truncated, infos = env.step(action)
             next_states = encode_observations(env, observations)
@@ -346,7 +349,7 @@ def train_qmix(
             # QMIX learns from the shared task reward only: folding the shaping terms into its one
             # team reward made it worse (report notes 4.20).
             reward = float(infos["0"]["task_reward"])
-            buffer.add(states, moves, reward, next_states, ended)
+            buffer.add(states, actions, reward, next_states, ended)
 
             totals.add(infos["0"])
             step += 1
@@ -444,7 +447,7 @@ def train_qmix(
 
         metadata = {
             "algorithm": "qmix",
-            "protocol": PROTOCOL,
+            "protocol": SYMBOL_PROTOCOL if isinstance(env, SymbolReportEnv) else PROTOCOL,
             "seed": seed,
             "steps": step,
             "env_config": env_config,
@@ -452,6 +455,7 @@ def train_qmix(
             "qmix": asdict(config),
             "observation_sizes": observation_sizes,
             "action_counts": action_counts,
+            "symbol_counts": symbol_counts,
             "hidden_size": config.hidden_size,
             "reward": "task_reward",
             "replay": replay,
@@ -500,6 +504,7 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, d
             saved["observation_sizes"],
             saved["action_counts"],
             config=config,
+            symbol_counts=saved.get("symbol_counts"),
         )
 
         learner.load_state_dict(saved["learner"])

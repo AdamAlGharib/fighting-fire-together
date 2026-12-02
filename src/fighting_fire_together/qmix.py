@@ -1,10 +1,12 @@
-from torch import nn
 import random
-import torch
-from copy import deepcopy
 from collections import deque
-from .env import GLOBAL_STATE
+from copy import deepcopy
 from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from .env import GLOBAL_STATE
 
 
 @dataclass(frozen = True)
@@ -79,7 +81,11 @@ class AgentQNetwork(nn.Module):
         return self.network(observation)
 
 class QMIXLearner(nn.Module):
-    def __init__(self, observation_sizes: dict[str, int], action_counts: dict[str, int], hidden_size=64, config: QMIXConfig | None = None,):
+    def __init__(
+        self, observation_sizes: dict[str, int], action_counts: dict[str, int],
+        hidden_size=64, config: QMIXConfig | None = None, *,
+        symbol_counts: dict[str, int] | None = None,
+    ):
         super().__init__()
 
         self.config = config if config is not None else QMIXConfig(hidden_size=hidden_size)
@@ -89,6 +95,7 @@ class QMIXLearner(nn.Module):
         self.agent_keys = sorted((key for key in observation_sizes if key != GLOBAL_STATE), key=int)
         self.global_state = GLOBAL_STATE in observation_sizes
         self.action_counts = action_counts
+        self.symbol_counts = dict(symbol_counts or {})
         self.agent_networks = nn.ModuleDict({
             key: AgentQNetwork(
                 observation_sizes[key],
@@ -122,6 +129,13 @@ class QMIXLearner(nn.Module):
         )
         self.optimizer = torch.optim.Adam(self.online_parameters, lr = self.config.learning_rate)
 
+    def valid_actions(self, key: str, observations: torch.Tensor) -> torch.Tensor:
+        """Project the movement mask onto every move–symbol pair for a scout."""
+        symbols = self.symbol_counts.get(key, 1)
+        move_count = self.action_counts[key] // symbols
+        valid = observations[..., -move_count:] > 0.5
+        return valid.repeat_interleave(symbols, dim=-1) if symbols > 1 else valid
+
     @torch.no_grad()
     def select_actions(self, states: dict[str, torch.Tensor], epsilon: float):
         if not 0.0 <= epsilon <= 1.0:
@@ -131,9 +145,7 @@ class QMIXLearner(nn.Module):
 
         for key in self.agent_keys:
             observation = states[key]
-            action_count = self.action_counts[key]
-
-            valid = observation[-action_count:] > 0.5
+            valid = self.valid_actions(key, observation)
             valid_indices = torch.where(valid)[0]
 
             if valid_indices.numel() == 0:
@@ -239,8 +251,7 @@ class QMIXLearner(nn.Module):
             next_observations = batch["next_states"][key]
             next_q_values = self.target_agent_networks[key](next_observations)
 
-            action_count = self.action_counts[key]
-            valid = next_observations[:, -action_count:] > 0.5
+            valid = self.valid_actions(key, next_observations)
 
             if not valid.any(dim = 1).all():
                 raise ValueError(f"No valid next actions for agent {key}")

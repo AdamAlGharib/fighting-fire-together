@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .communication import SymbolReportEnv
 from .env import BURNING, BURNT, HEALTHY, NO_TREE, FightingFireTogetherEnv
 
 CELL_COLORS = {NO_TREE: "#e4e3df", HEALTHY: "#5f9e5f", BURNING: "#f05a28", BURNT: "#3b3a38"}
@@ -86,12 +87,13 @@ class GifRecorder:
             Line2D([], [], ls="", marker="^", ms=9, mfc=SCOUT, mec="white", label="scout"),
             Line2D([], [], ls="", marker="o", ms=9, mfc=EXTINGUISHER, mec=INK,
                    label="extinguisher"),
-            Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
-                   label="fire reported last step"),
             Line2D([], [], ls="--", color=SCOUT, label="scout view"),
             Line2D([], [], ls="--", color=EXTINGUISHER, path_effects=outline,
                    label="extinguisher view"),
         ]
+        if env.communication_enabled and not isinstance(env, SymbolReportEnv):
+            legend.append(Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
+                                 label="fire reported last step"))
         figure.legend(handles=legend, loc="lower center", ncol=3, frameon=False, fontsize=8)
 
     def capture(self, env: FightingFireTogetherEnv, info: dict) -> None:
@@ -106,8 +108,12 @@ class GifRecorder:
             self.labels[i].set_position((x + 0.3, y - 0.3))
         self.scouts.set_offsets(positions[: env.scout_count])
         self.extinguishers.set_offsets(positions[env.scout_count :])
-        reported = [(x, y) for has_target, x, y in env.messages[:, :3] if has_target]
+        reported = sorted(env.reported_fire_positions())
         self.reports.set_offsets(reported if reported else np.empty((0, 2)))
+        if isinstance(env, SymbolReportEnv):
+            for index, report in enumerate(env.messages):
+                label = f"S{index}: {int(report.argmax())}" if report.any() else f"S{index}"
+                self.labels[index].set_text(label)
         self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
         self.status.set_text(
             f"step {info['steps']}/{env.upstream.max_steps}   burning {info['burning_trees']}   "

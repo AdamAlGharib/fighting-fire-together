@@ -157,6 +157,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.communication_enabled = communication_enabled
+        self.extinguishers_update_scout_memory = communication_enabled
         self.building_shapes = (
             None if building_shapes is None else [tuple(map(int, shape)) for shape in building_shapes]
         )
@@ -310,6 +311,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
             action["messages"] = self.hand_coded_messages()
         return action
 
+    def symbol_count(self, agent: str) -> int:
+        """Number of symbols the actor may choose; zero for movement-only actors."""
+        return 0
+
+    def policy_action(self, actions: dict[str, Any]) -> dict[str, Any]:
+        """Translate the learner's action IDs into an environment action."""
+        return self.joint_action({key: int(action) for key, action in actions.items()})
+
     def hand_coded_messages(self) -> dict[str, np.ndarray]:
         """Report one visible fire's global coordinates per scout before stepping.
 
@@ -345,9 +354,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
             visible |= self._world_view(i)
         ys, xs = np.nonzero((self.tree_states() == BURNING) & visible)
         known = set(zip(xs.tolist(), ys.tolist(), strict=True))
-        if self.communication_enabled:
-            known |= {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
+        known.update(self.reported_fire_positions())
         return sorted(known)
+
+    def reported_fire_positions(self) -> set[tuple[int, int]]:
+        """Fire coordinates explicitly carried by the current reports."""
+        if not self.communication_enabled:
+            return set()
+        return {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
 
     def reward_groups(self) -> dict[str, list[int]]:
         """Agents that always receive the same reward (one critic each in MAPPO)."""
@@ -430,6 +444,13 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def report_features(self, messages: np.ndarray) -> np.ndarray:
         """Extra per-report inputs for the actors, beyond [has_target, dx, dy] (none here)."""
         return np.zeros((len(messages), 0), dtype=np.float32)
+
+    def encode_reports(self, messages: np.ndarray, position: np.ndarray) -> np.ndarray:
+        """Encode coordinate reports relative to the receiver for the actor."""
+        messages = messages.astype(np.float32)
+        has_target = messages[:, :1]
+        offsets = has_target * (messages[:, 1:3] - position) / (self.size - 1)
+        return np.concatenate([has_target, offsets, self.report_features(messages)], axis=1)
 
     def global_state(self) -> np.ndarray | None:
         """Privileged state for centralized critics; None when the variant has none."""
@@ -518,7 +539,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         spotted = int((scout_view & burning & stale).sum())
 
         observed = scout_view.copy()
-        if self.communication_enabled:
+        if self.extinguishers_update_scout_memory:
             for i in range(self.scout_count, self.agent_count):
                 observed |= self._world_view(i)
         self._last_seen[observed] = step

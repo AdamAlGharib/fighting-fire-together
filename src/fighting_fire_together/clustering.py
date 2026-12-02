@@ -62,6 +62,35 @@ def cells_of(mask: np.ndarray) -> list[tuple[int, int]]:
     return list(zip(xs.tolist(), ys.tolist(), strict=True))
 
 
+def central_fire_state(
+    env: FightingFireTogetherEnv, cluster_radius: int, report_features: np.ndarray
+) -> np.ndarray:
+    """Build a privileged training state with the same physical features across protocols."""
+    scale = env.size - 1
+    states = env.tree_states()
+    clusters = np.zeros((GLOBAL_CLUSTERS, 4), dtype=np.float32)
+    fires = cluster_fires(cells_of(states == BURNING), cluster_radius)
+    for row, (x, y, size) in zip(clusters, fires[:GLOBAL_CLUSTERS]):
+        row[:] = (1, x / scale, y / scale, size / SIZE_SCALE)
+    positions = np.asarray(
+        [env.agent_position(i) for i in range(env.agent_count)], dtype=np.float32
+    )
+    buildings = np.asarray(
+        [(any(states[y, x] == BURNING for x, y in b), any(states[y, x] == BURNT for x, y in b))
+         for b in env.buildings],
+        dtype=np.float32,
+    )
+    interior = (env.size - 2) ** 2
+    summary = np.asarray(
+        [(states == BURNING).sum() / interior, env.upstream.step_count / env.upstream.max_steps],
+        dtype=np.float32,
+    )
+    return np.concatenate(
+        [clusters.ravel(), positions.ravel() / scale, buildings.ravel(),
+         report_features.ravel(), summary],
+    ).astype(np.float32)
+
+
 class ClusterReportEnv(FightingFireTogetherEnv):
     variant = "clusters"
 
@@ -203,34 +232,7 @@ class ClusterReportEnv(FightingFireTogetherEnv):
         """
         if not self.global_critic_state:
             return None
-        scale = self.size - 1
-        states = self.tree_states()
-        clusters = np.zeros((GLOBAL_CLUSTERS, 4), dtype=np.float32)
-        fires = cluster_fires(cells_of(states == BURNING), self.cluster_radius)
-        for row, (x, y, size) in zip(clusters, fires[:GLOBAL_CLUSTERS]):
-            row[:] = (1, x / scale, y / scale, size / SIZE_SCALE)
-        positions = np.asarray(
-            [self.agent_position(i) for i in range(self.agent_count)], dtype=np.float32
-        )
-        buildings = np.asarray(  # Per building (for 1x1 buildings: per tile, as before).
-            [(any(states[y, x] == BURNING for x, y in b), any(states[y, x] == BURNT for x, y in b))
-             for b in self.buildings],
-            dtype=np.float32,
-        )
         reports = self.messages.astype(np.float32)
-        reports[:, 1:3] /= scale
+        reports[:, 1:3] /= self.size - 1
         reports[:, 3] /= SIZE_SCALE
-        interior = (self.size - 2) ** 2
-        summary = np.asarray(
-            [(states == BURNING).sum() / interior, self.upstream.step_count / self.upstream.max_steps],
-            dtype=np.float32,
-        )
-        return np.concatenate(
-            [
-                clusters.ravel(),
-                positions.ravel() / scale,
-                buildings.ravel(),
-                reports.ravel(),
-                summary,
-            ]
-        ).astype(np.float32)
+        return central_fire_state(self, self.cluster_radius, reports)
