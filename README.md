@@ -47,8 +47,7 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `video.py` | `GifRecorder`: renders evaluation episodes to GIFs |
 | `report.py` | Markdown evaluation table and training-curve figure from `training.json` |
 | `paths.py` | Output layout: `outputs/runs/<budget>/<run>/` and matching `outputs/logs/` |
-| `clustering.py` | Environment variant `"clusters"` (the meta-map): scouts report fire clusters from their view or the team's shared memory (`report_source`); coverage targets from either source (`target_source`); optional privileged global state for centralized critics, with parts removable for ablation (`global_state_drop`) |
-| `intent.py` | Environment variant `"intent"` (on top of clusters): extinguishers announce the cluster they head for and hear teammates' intents and ETAs; the announcement is inferred from moves or chosen by the policy (`intent_source`) |
+| `clustering.py` | Environment variant `"clusters"` (the meta-map): scouts report fire clusters from their view or the team's shared memory (`report_source`), optionally with each cluster's closeness to a house (`threat_reports`); optional privileged global state for centralized critics |
 | `mappo_global.py` | MAPPO whose critics read that global state (`mappo_global`) |
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
 | `studies/` | The experiments behind `docs/report_notes.md`, one module each (see [Studies](#studies)) |
@@ -67,7 +66,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, the meta-map (cluster reports from the scouts' shared memory) with a global-state critic, and an experimental learned intent message are available; fully learned messages, a partially observing greedy baseline, QMIX, and tank refill remain to be added. The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, QMIX, and tank refill remain to be added. The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -125,7 +124,7 @@ python -m fighting_fire_together train --algorithm ippo --curriculum 1@0.03:2000
 
 To share a finished run, `python -m fighting_fire_together report outputs/runs/100k/mappo_seed7` prints every evaluation as a Markdown table (paste it into GitHub, Discord, or the report) and saves `training.png` in the run directory: task reward per training episode with a moving mean (`--window`), and the contained fraction on the evaluation suite, with dashed lines at curriculum stage changes. `--no-plot` prints the table only.
 
-`evaluate` prints a per-scenario summary (`--details` adds every episode), including the back-and-forth rate per role: the share of movement turns on which an agent returns to the tile it left on its previous movement turn. `python -m fighting_fire_together.studies.diagnostics RUN` breaks extinguisher back-and-forth down by what the agent knew (fire in view, scout report only, nothing), and checks whether the closest extinguisher is the one that answers a report; `python -m fighting_fire_together.studies.jitter` reruns the study in report notes 4.8. Add `--video DIR` to save every evaluated episode as a GIF (`<scenario>_seed<seed>.gif`) showing forest state, buildings, scouts and extinguishers with their view areas, and the fire coordinates scouts reported, e.g. `evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --scenarios 2@0.05 --episodes 3 --video outputs/runs/100k/mappo_seed7/videos`. Without `--checkpoint`, the environment options (`--alpha`, `--extinguishers`, ...) define the environment. Team composition and views are flags too: `--scouts`, `--extinguishers`, `--scout-view-radius`, `--extinguisher-view-radius`. `--random-spawn` starts agents on distinct random tiles each episode (never on a building, fire, or fixed ignition tile) instead of the top row. Every agent observes an `action_mask`; the actor never chooses a move into a wall, so a deterministic policy cannot get stuck pushing against one. On steps where an agent cannot move (extinguishers move every other step) the mask allows only STILL, so those choices carry no training signal and the agent can see which steps count. `--share-positions` lets extinguishers broadcast their positions: each observes, per scout report, how many teammates are closer to the reported fire (0 = it is the closest). `--agent-coverage` gives each extinguisher its own difference coverage reward (the coverage it alone provides) instead of the team's; MAPPO then uses one centralized critic per extinguisher.
+`evaluate` prints a per-scenario summary (`--details` adds every episode), including the back-and-forth rate per role: the share of movement turns on which an agent returns to the tile it left on its previous movement turn. `python -m fighting_fire_together.studies.jitter` reruns the study in report notes 4.8. Add `--video DIR` to save every evaluated episode as a GIF (`<scenario>_seed<seed>.gif`) showing forest state, buildings, scouts and extinguishers with their view areas, and the fire coordinates scouts reported, e.g. `evaluate --checkpoint outputs/runs/100k/mappo_seed7/model.pt --scenarios 2@0.05 --episodes 3 --video outputs/runs/100k/mappo_seed7/videos`. Without `--checkpoint`, the environment options (`--alpha`, `--extinguishers`, ...) define the environment. Team composition and views are flags too: `--scouts`, `--extinguishers`, `--scout-view-radius`, `--extinguisher-view-radius`. `--random-spawn` starts agents on distinct random tiles each episode (never on a building, fire, or fixed ignition tile) instead of the top row. Every agent observes an `action_mask`; the actor never chooses a move into a wall, so a deterministic policy cannot get stuck pushing against one. On steps where an agent cannot move (extinguishers move every other step) the mask allows only STILL, so those choices carry no training signal and the agent can see which steps count. `--share-positions` lets extinguishers broadcast their positions: each observes, per scout report, how many teammates are closer to the reported fire (0 = it is the closest). `--agent-coverage` gives each extinguisher its own difference coverage reward (the coverage it alone provides) instead of the team's; MAPPO then uses one centralized critic per extinguisher.
 
 Training writes `model.pt` (actor, critic, and value-normalization weights plus the environment, curriculum, and PPO settings) and `training.json` (episodes with their scenario, per-update losses, and every evaluation). Checkpoints from before the shared `ppo.py` module cannot be loaded. On a laptop CPU, 10k steps take about 3 minutes for MAPPO and 4 for IPPO, including evaluation.
 
@@ -143,21 +142,9 @@ All terms default to 0 (off). Each role receives the shared task reward plus its
 
 **Extinguishers: coverage loss** (`--coverage-weight`). With `L(s)` = sum over burning tiles of the moves the closest extinguisher needs to bring the tile into its 3 x 3 suppression square, each step adds `w * (L(s) - gamma * L(s'))`, with `L = 0` at episode end. Moving toward uncovered fire pays; a second extinguisher on an already-covered fire earns nothing, so agents spread out. Being potential-based, it does not change the optimal policy. Targets are the fires the extinguishers know about (`env.coverage_targets()`): the scouts' latest reports plus burning tiles inside an extinguisher's own view, so the shaping rewards following reports, never approaching fires they cannot know about. The oracle uses the true state (`env.burning_cells()`). In the `clusters` variant the targets are fire-cluster centres, each weighted by its size.
 
-**Extinguishers: suppression credit** (`suppression_credit`, environment option, needs `agent_coverage`). Each extinguisher earns `w` per burning tile that only its own 3 x 3 square clears, on top of the team reward: the per-step difference reward of suppression, so doubling up on a fire a teammate is already clearing earns nothing extra. Not used in the reported studies (report notes 4.15 explains why).
-
 **Scouts: exploration and spotting** (`--explore-weight`, `--spot-weight`, `--stale-after`). Scouts share a memory of the interior: which cells were last seen burning and how long ago each cell was observed. Each step, scouts earn `explore_weight` per cell in their combined view not observed for `stale_after` steps (or never), and `spot_weight` per burning cell discovered in a stale cell (fire that spreads or reignites under a scout's watch earns nothing, so a scout is not paid to stay at one fire). **Scouts: coverage loss** (`--scout-coverage-weight`, suggested 0.01): the same potential-based shaping as the extinguishers', with stale cells as targets and the scout view as reach. Only the nearest scout counts per stale cell, so a scout trailing another gains nothing and scouts are pushed to split up. Re-scanning recently seen ground earns nothing, so circling explored areas does not pay, while long-unvisited areas become worth checking again. Scouts observe the memory (extinguishers receive zeros and still depend on messages). With communication on, extinguisher views also refresh the memory, so a fire they put out is reported as cleared. Unlike coverage shaping, these bonuses can change the optimal policy; they are training aids.
 
 Suggested starting weights (per episode, they add roughly 15-60 for scouts and up to 50 for extinguishers, against task rewards of about -25 to -200): `--coverage-weight 0.1 --explore-weight 0.02 --spot-weight 0.5`.
-
-## IPPO/MAPPO comparison runner
-
-```bash
-python -m fighting_fire_together.studies.policy_comparison
-```
-
-Trains IPPO and MAPPO on training seeds 7, 8, and 9 with the curriculum `1@0.03:25000,2@0.05:25000,3@0.06:25000,random@0.08:25000`, 2 scouts and 3 extinguishers, hand-coded communication, and the current best settings (random spawn, replay 0.3, coverage weight 0.5); it scores random movement and the oracle on the same suite as reference points. Settings live in `SETTINGS` at the top of the module; expect roughly 4 hours on a laptop CPU (run it in a Slurm job on a cluster).
-
-Results are saved under `outputs/runs/100k/policy-comparison_<timestamp>/`: `settings.json`, `summary.json` (random and oracle references plus each run's final evaluation), and per run `<algorithm>_seed<seed>/` with `model.pt` and `training.json`; each run's console log is in `outputs/logs/100k/policy-comparison_<timestamp>/`.
 
 ## Studies
 
@@ -165,24 +152,22 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 
 | Module | Report notes | What it does |
 |---|---|---|
-| `diagnostics` | 2.16-2.17, 4.8 | Why extinguishers move back and forth; who answers a report |
-| `jitter` | 4.8-4.9 | Wait-step mask, coverage weight, coordination; IPPO on the same arms |
-| `policy_comparison` | 4.9 | IPPO vs MAPPO, 3 seeds, 50 test episodes |
-| `meta_map` | 4.10-4.18 | Registry of the size-21 studies (`--study`): `cluster-study`, `ippo-cluster-study`, `source-study`, `critic-ablation`, `intent-study`, `work-splitting`, `scout-search`, `house-protection`, `realistic-fire` |
-| `reevaluation` | 4.10-4.18 | Final checkpoints on 100 fresh episodes per scenario, unseen spread rates, three fires at random tiles; containment and houses saved, paired differences with 95% CIs |
-| `separation` | 4.14-4.18 | Division of labour on the true fire (attended, doubled, away), with random and oracle references |
-| `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
+| `jitter` | 4.8-4.9 | Training fixes on the old setup: wait-step mask, coverage weight, coordination; IPPO on the same arms |
+| `meta_map` | 4.10-4.20 | Registry of the size-21 studies (`--study`), in the order of the project: `cluster-study`, `ippo-cluster-study`, `work-splitting`, `scout-search`, `house-protection` (old fire), then `realistic-fire`, `house-clearance`, `core-realistic` (realistic fire) |
 | `fire_dynamics` | 4.18 | Fire calibration: random, oracle, and a trained model over burn-out rates and re-ignition cooldowns |
+| `reevaluation` | 4.10-4.20 | What happened: final checkpoints on 100 fresh episodes per scenario, unseen spread rates, three fires at random tiles; containment and houses saved, paired differences with 95% CIs |
+| `behaviour` | 4.14-4.20 | How the team behaved, on the same episodes for every role: scouts (idling, wall time, re-scanning, map freshness, memory accuracy), extinguishers (fires attended, doubling up, back-and-forth), houses (losses by distance from the starting fire); references: random, oracle, greedy scout |
+| `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
 
-The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job:
+The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory cluster reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
 
 ```bash
-python -m fighting_fire_together.studies.meta_map --study cluster-study --arms memory_critic --seeds 7 --no-summary
-python -m fighting_fire_together.studies.meta_map --study cluster-study --seeds 7,8,9,10,11 --summarize
-python -m fighting_fire_together.studies.reevaluation --run outputs/runs/200k/cluster-study/memory_critic_seed7
-python -m fighting_fire_together.studies.reevaluation --summarize cluster-study ippo-cluster-study   # or 300k/work-splitting
-python -m fighting_fire_together.studies.separation --run outputs/runs/200k/cluster-study/memory_critic_seed7
-python -m fighting_fire_together.studies.separation --summarize cluster-study
+python -m fighting_fire_together.studies.meta_map --study core-realistic --arms memory --seeds 7 --no-summary
+python -m fighting_fire_together.studies.meta_map --study core-realistic --seeds 7,8,9,10,11 --summarize
+python -m fighting_fire_together.studies.reevaluation --run outputs/runs/300k/core-realistic/memory_seed7
+python -m fighting_fire_together.studies.reevaluation --summarize 300k/core-realistic   # or several: cluster-study ippo-cluster-study
+python -m fighting_fire_together.studies.behaviour --run outputs/runs/300k/core-realistic/memory_seed7
+python -m fighting_fire_together.studies.behaviour --summarize 300k/core-realistic
 ```
 
 Each run takes about an hour on one CPU core at 200k steps; a GPU does not help (small networks, CPU-bound simulation). On a Slurm cluster, submit one array task per arm and seed and chain the summaries with job dependencies.
@@ -191,9 +176,9 @@ Each run takes about an hour on one CPU core at 200k steps; a GPU does not help 
 
 ```
 outputs/
-  runs/<budget>/<run>/          model.pt, training.json, training.png, videos, diagnostics
+  runs/<budget>/<run>/          model.pt, training.json, training.png, videos, reeval.json, behaviour.json
   runs/<budget>/<study>/<run>/  runs that belong to one study, plus the study's summary
   logs/<budget>/<run>.log       console output of the matching run (same sub-path)
 ```
 
-`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`). The meta-map studies also write `runs/<budget>/reevaluation/` and `runs/<budget>/separation/` (`summary.md` for a multi-study summary, `summary-<study>.md` for a single study) and `videos/unseen/` (GIFs).
+`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`). The meta-map studies also write `runs/<budget>/reevaluation/` and `runs/<budget>/behaviour/` (`summary.md` for a multi-study summary, `summary-<study>.md` for a single study) and `videos/unseen/` (GIFs).

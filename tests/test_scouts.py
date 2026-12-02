@@ -1,4 +1,4 @@
-"""Scouts that keep searching: always moving (scout-search, report notes 4.16)."""
+"""Scouts that keep searching: always moving, and a correct stale map (scout-search, report notes 4.16)."""
 
 import numpy as np
 

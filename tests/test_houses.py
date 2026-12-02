@@ -1,4 +1,4 @@
-"""Rectangular houses and house-threat reports (house-protection, report notes 4.17)."""
+"""Rectangular houses, house-threat reports and house clearance (report notes 4.16-4.19)."""
 
 import numpy as np
 import pytest

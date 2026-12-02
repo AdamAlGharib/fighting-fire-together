@@ -1,3 +1,5 @@
+"""Random multi-fire stages used by the work-splitting curriculum (report notes 4.15)."""
+
 import numpy as np
 import pytest
 
