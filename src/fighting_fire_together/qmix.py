@@ -22,6 +22,10 @@ class QMIXConfig:
     epsilon_end: float = 0.05
     epsilon_decay_steps: int = 10000
     max_grad_norm: float = 0.5
+    # Keep the replay buffer when the curriculum scenario changes. False starts a new buffer at every
+    # change (the first implementation): with curriculum replay that skipped about half of all updates
+    # and contained 13 points fewer three-fire episodes (report notes 4.20).
+    keep_buffer: bool = True
 
     def __post_init__(self):
         if not 0.0 <= self.gamma <= 1.0:

@@ -343,7 +343,8 @@ def train_qmix(
             next_states = encode_observations(env, observations)
             ended = bool(terminated or truncated)
 
-            # QMIX currently learns only from the shared task reward.
+            # QMIX learns from the shared task reward only: folding the shaping terms into its one
+            # team reward made it worse (report notes 4.20).
             reward = float(infos["0"]["task_reward"])
             buffer.add(states, moves, reward, next_states, ended)
 
@@ -397,8 +398,8 @@ def train_qmix(
                     earlier = int(replay_rng.integers(stage_index))
                     next_playing = curriculum[earlier].scenario
 
-                # Avoid mixing transitions from different fire dynamics.
-                if next_playing != playing:
+                # Unless keep_buffer, avoid mixing transitions from different fire dynamics.
+                if next_playing != playing and not config.keep_buffer:
                     buffer = ReplayBuffer(config.buffer_capacity)
                     steps_since_buffer_reset = 0
 
@@ -489,8 +490,9 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, d
     # Checkpoints saved before the memory options were removed still record them;
     # they load only if those options were off.
     if saved["algorithm"] == "qmix":
+        known = QMIXConfig.__dataclass_fields__  # Settings of removed options are ignored.
         config = (
-            QMIXConfig(**saved["qmix"])
+            QMIXConfig(**{k: v for k, v in saved["qmix"].items() if k in known})
             if "qmix" in saved
             else QMIXConfig(hidden_size=saved["hidden_size"])
         )

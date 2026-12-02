@@ -50,7 +50,9 @@ PAIRS = [
     ("memory", "view"), ("view_critic", "view"), ("memory_critic", "memory"),
     ("memory_critic", "view_critic"), ("ippo_memory", "ippo_nearest"),
     ("memory_critic", "ippo_memory"), ("memory", "ippo_memory"), ("nearest", "ippo_nearest"),
-    ("memory_critic", "qmix"), ("qmix", "ippo_memory"),
+    # QMIX (4.20): against the PPO setups, and its tuning against the first implementation.
+    ("memory_critic", "qmix"), ("qmix", "ippo_memory"), ("qmix", "memory"), ("qmix", "qmix_clear"),
+    ("qmix_buffer", "qmix_clear"), ("qmix_epsilon", "qmix_clear"), ("qmix_target", "qmix_clear"),
     # Work splitting (4.15).
     ("rebalanced", "memory_critic"),
     # Scout search (4.16): each scout fix against the control.

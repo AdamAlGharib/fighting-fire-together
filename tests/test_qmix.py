@@ -53,3 +53,36 @@ def test_trained_policy_keeps_ppo_checkpoints_on_their_actors(tmp_path):
           eval_episodes=1, **MAP)
     learner, saved = load_checkpoint(tmp_path / "model.pt")
     assert isinstance(trained_policy(learner, saved), LearnedPolicy)
+
+
+def test_qmix_keeps_its_replay_buffer_across_scenarios_by_default(tmp_path):
+    two_stages = [Stage("1", 0.03, 48), Stage("2", 0.05, 48)]
+    logs = {}
+    for name, keep in (("kept", True), ("cleared", False)):
+        config = QMIXConfig(**{**TINY.__dict__, "keep_buffer": keep})
+        _, logs[name] = train("qmix", curriculum=two_stages, output=tmp_path / name, eval_episodes=1,
+                              replay=0.5, qmix=config, **MAP)
+    assert QMIXConfig().keep_buffer
+    # Keeping the buffer, learning never pauses at a scenario change.
+    assert len(logs["kept"]["updates"]) > len(logs["cleared"]["updates"])
+    assert logs["kept"]["reward"] == "task_reward"
+
+
+def test_checkpoints_with_settings_of_removed_options_still_load(tmp_path):
+    train("qmix", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, eval_episodes=1, qmix=TINY, **MAP)
+    saved = torch.load(tmp_path / "model.pt", map_location="cpu", weights_only=True)
+    saved["qmix"]["shaped_reward"] = True  # An option tested and removed (report notes 4.20).
+    torch.save(saved, tmp_path / "model.pt")
+    learner, _ = load_checkpoint(tmp_path / "model.pt")
+    assert learner.config.buffer_capacity == TINY.buffer_capacity
+
+
+def test_registry_passes_qmix_settings_separately_from_the_environment():
+    from fighting_fire_together.studies.meta_map import arm_spec, qmix_config
+
+    _, options, _, _ = arm_spec("core-realistic", "qmix_buffer")
+    assert "qmix" not in options
+    config = qmix_config("core-realistic", "qmix_buffer")
+    assert config.buffer_capacity == 20_000 and not config.keep_buffer
+    assert qmix_config("core-realistic", "qmix") == QMIXConfig()
+    assert qmix_config("core-realistic", "memory_critic") is None

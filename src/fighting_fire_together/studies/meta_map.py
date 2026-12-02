@@ -23,7 +23,9 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
 - house-clearance (4.19): FINAL_ENV (houses 3 tiles from fire starts and each other).
     memory_critic, threat_reports, scouts_threat
 - core-realistic (4.20): the 4.10-4.11 comparison on FINAL_ENV: nearest, memory, ippo_nearest,
-    ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX, mixer on the global state)
+    ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX, mixer on the global
+    state), qmix_clear (QMIX's first implementation, buffer cleared at scenario changes), and on it
+    qmix_buffer, qmix_epsilon, qmix_target (one training setting each)
 
 An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
 of a study share one budget.
@@ -55,6 +57,7 @@ from fighting_fire_together.curriculum import parse_curriculum
 from fighting_fire_together.evaluation import evaluation_suite
 from fighting_fire_together.paths import run_directory
 from fighting_fire_together.policies import OraclePolicy, RandomPolicy
+from fighting_fire_together.qmix import QMIXConfig
 from fighting_fire_together.training import train
 
 CURRICULUM = "1@0.03:50000,2@0.05:50000,3@0.06:50000,random@0.08:50000"
@@ -97,6 +100,12 @@ REALISTIC_FIRE = {"beta": 0.95, "reignition_cooldown": 15}
 # start and from each other. FINAL_SETUP adds the best method (memory reports, global critic).
 FINAL_ENV = {"building_shapes": HOUSES["building_shapes"], **REALISTIC_FIRE, "building_clearance": 3}
 FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
+# QMIX settings tested against the default (buffer 2000, exploration decays over 10k steps, target
+# sync every 50 updates). A 20k buffer needs about 6 GB at map size 21 (request 12 GB).
+QMIX_CLEAR = {"keep_buffer": False}
+QMIX_BUFFER = {"buffer_capacity": 20_000}
+QMIX_EPSILON = {"epsilon_decay_steps": 150_000}
+QMIX_TARGET = {"target_update_interval": 200}
 STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTINGS[, curriculum])
     "cluster-study": {
         "nearest": ("mappo", {}),
@@ -168,9 +177,15 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
         "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
         # Same as house-clearance's control: its run folders are linked here, not retrained.
         "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
-        # QMIX on the same setup: memory reports, the mixer conditioned on the global state;
-        # learns from the shared task reward only (no shaping terms).
+        # QMIX on the same setup: memory reports, the mixer conditioned on the global state, the
+        # task reward only, the replay buffer kept across curriculum scenarios (the default).
         "qmix": ("qmix", FINAL_SETUP, CURRICULUM_300K),
+        # The first implementation (a new buffer at every scenario change), and training settings
+        # scaled to 300k-step runs, one at a time on top of it: none helped (report notes 4.20).
+        "qmix_clear": ("qmix", {**FINAL_SETUP, "qmix": QMIX_CLEAR}, CURRICULUM_300K),
+        "qmix_buffer": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_BUFFER}}, CURRICULUM_300K),
+        "qmix_epsilon": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_EPSILON}}, CURRICULUM_300K),
+        "qmix_target": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_TARGET}}, CURRICULUM_300K),
     },
 }
 CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
@@ -179,10 +194,17 @@ SCENARIOS = list(dict.fromkeys(stage.scenario for stage in CURRICULUM_STAGES))
 
 
 def arm_spec(study: str, arm: str) -> tuple[str, dict, list, int]:
-    """(algorithm, options, curriculum stages, step budget) of one arm."""
+    """(algorithm, environment options, curriculum stages, step budget) of one arm."""
     algorithm, options, *curriculum = STUDIES[study][arm]
     stages = parse_curriculum(curriculum[0]) if curriculum else CURRICULUM_STAGES
+    options = {k: v for k, v in options.items() if k != "qmix"}
     return algorithm, options, stages, sum(stage.steps for stage in stages)
+
+
+def qmix_config(study: str, arm: str) -> QMIXConfig | None:
+    """QMIX settings of a qmix arm (the ``"qmix"`` entry of its options), else None."""
+    algorithm, options, *_ = STUDIES[study][arm]
+    return QMIXConfig(**options.get("qmix", {})) if algorithm == "qmix" else None
 
 
 def study_budget(study: str) -> int:
@@ -208,6 +230,7 @@ def run_arm(study: str, arm: str, seed: int) -> Path:
         eval_episodes=SETTINGS["eval_episodes"],
         eval_seed=SETTINGS["eval_seed"],
         replay=SETTINGS["replay"],
+        qmix=qmix_config(study, arm),
         **{**SETTINGS["env_config"], **options},  # An arm may override a base setting.
     )
     return output

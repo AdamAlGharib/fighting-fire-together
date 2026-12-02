@@ -67,7 +67,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward and pauses learning briefly after each curriculum scenario change (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -151,10 +151,10 @@ implement the recurrent agent networks used in the original QMIX implementation.
 
 Training is done through the same CLI as the PPO algorithms with a few exceptions. Using `--algorithm qmix` performs the command with the qmix algorithm. 
 Note that:
-- QMIX does not use reward shaping like the PPO algorithms.
+- QMIX does not use reward shaping like the PPO algorithms: adding the shaping terms to its one team reward (all of them, or only the extinguishers' coverage term) made it worse (report notes 4.20).
 - `--rollout-steps` applies to PPO. QMIX uses replay sampling and its own update frequency
 - `--sample-actions` supported only for PPO evaluation
-- When the curriculum scenario changes, QMIX clears its experience buffer and waits for 256 new transitions before resuming updates. Frequent scenario changes can repeatedly delay learning; start with --replay 0.0.
+- The replay buffer is kept across curriculum scenario changes (`QMIXConfig.keep_buffer`, default on). The first implementation started a new buffer at every change; with curriculum replay that skipped about half of all updates and contained 13 points fewer three-fire episodes (report notes 4.20).
 
 Hand-coded messaging is used when communication is enabled. QMIX evaluation uses epsilon 0.
 
