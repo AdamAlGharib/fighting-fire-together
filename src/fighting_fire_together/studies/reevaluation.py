@@ -31,7 +31,7 @@ from fighting_fire_together.curriculum import scenario_label
 from fighting_fire_together.env import base_env_config
 from fighting_fire_together.evaluation import evaluation_suite
 from fighting_fire_together.paths import RUNS
-from fighting_fire_together.policies import LearnedPolicy, OraclePolicy, RandomPolicy
+from fighting_fire_together.policies import OraclePolicy, RandomPolicy, trained_policy
 from fighting_fire_together.training import load_checkpoint
 
 TRAINED = [("1", 0.03), ("2", 0.05), ("3", 0.06), ("random", 0.08)]
@@ -50,6 +50,7 @@ PAIRS = [
     ("memory", "view"), ("view_critic", "view"), ("memory_critic", "memory"),
     ("memory_critic", "view_critic"), ("ippo_memory", "ippo_nearest"),
     ("memory_critic", "ippo_memory"), ("memory", "ippo_memory"), ("nearest", "ippo_nearest"),
+    ("memory_critic", "qmix"), ("qmix", "ippo_memory"),
     # Work splitting (4.15).
     ("rebalanced", "memory_critic"),
     # Scout search (4.16): each scout fix against the control.
@@ -94,7 +95,7 @@ def output_dir(studies: list[str]) -> Path:
 def evaluate_run(run: Path) -> None:
     learner, saved = load_checkpoint(run / "model.pt")
     results = evaluation_suite(
-        LearnedPolicy(learner), saved["env_config"], SCENARIOS, EPISODES, SEED
+        trained_policy(learner, saved), saved["env_config"], SCENARIOS, EPISODES, SEED
     )
     record = {"episodes": EPISODES, "seed": SEED, "held_out": [f"{s}@{a}" for s, a in HELD_OUT],
               "results": results}

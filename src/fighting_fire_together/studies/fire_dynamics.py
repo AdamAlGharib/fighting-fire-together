@@ -30,7 +30,7 @@ import numpy as np
 from fighting_fire_together.env import BURNING, base_env_config, make_env
 from fighting_fire_together.evaluation import seed_everything
 from fighting_fire_together.paths import RUNS
-from fighting_fire_together.policies import LearnedPolicy, OraclePolicy, RandomPolicy
+from fighting_fire_together.policies import OraclePolicy, RandomPolicy, trained_policy
 from fighting_fire_together.studies.meta_map import HOUSES, SETTINGS
 from fighting_fire_together.training import load_checkpoint
 
@@ -84,7 +84,7 @@ def run(beta: float, cooldown: int, model: Path | None) -> None:
     if model is not None:
         learner, saved = load_checkpoint(model / "model.pt")
         trained = {**saved["env_config"], "beta": beta, "reignition_cooldown": cooldown}
-        policies[f"model:{model.name}"] = (LearnedPolicy(learner), trained)
+        policies[f"model:{model.name}"] = (trained_policy(learner, saved), trained)
     results = {name: {f"{s}@{a}": play(policy, cfg, (s, a)) for s, a in SCENARIOS}
                for name, (policy, cfg) in policies.items()}
     OUTPUT.mkdir(parents=True, exist_ok=True)

@@ -51,7 +51,7 @@ from fighting_fire_together.clustering import cluster_fires
 from fighting_fire_together.curriculum import scenario_label
 from fighting_fire_together.env import BURNING, BURNT, MOVE_OFFSETS, STILL, base_env_config
 from fighting_fire_together.evaluation import run_episodes
-from fighting_fire_together.policies import LearnedPolicy, OraclePolicy, RandomPolicy
+from fighting_fire_together.policies import OraclePolicy, RandomPolicy, trained_policy
 from fighting_fire_together.studies.reevaluation import describe, output_dir, study_path
 from fighting_fire_together.training import load_checkpoint
 
@@ -188,7 +188,7 @@ def measure(policy, env_config: dict) -> dict[str, dict]:
 
 def measure_run(run: Path) -> None:
     learner, saved = load_checkpoint(run / "model.pt")
-    results = measure(LearnedPolicy(learner), saved["env_config"])
+    results = measure(trained_policy(learner, saved), saved["env_config"])
     record = {"episodes": EPISODES, "seed": SEED, "radius": RADIUS, "results": results}
     (run / "behaviour.json").write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps(results), flush=True)

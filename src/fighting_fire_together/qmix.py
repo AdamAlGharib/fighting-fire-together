@@ -3,8 +3,7 @@ import random
 import torch
 from copy import deepcopy
 from collections import deque
-from .env import FightingFireTogetherEnv
-from .ppo import encode_observations
+from .env import GLOBAL_STATE
 from dataclasses import dataclass
 
 
@@ -80,7 +79,11 @@ class QMIXLearner(nn.Module):
         super().__init__()
 
         self.config = config if config is not None else QMIXConfig(hidden_size=hidden_size)
-        self.agent_keys = sorted(observation_sizes, key=int)
+        # Encoded states may also hold the environment's privileged global state (``GLOBAL_STATE``,
+        # environment option global_critic_state): it is not an agent. The mixer conditions on it
+        # when present, as in QMIX; otherwise on the agents' observations concatenated.
+        self.agent_keys = sorted((key for key in observation_sizes if key != GLOBAL_STATE), key=int)
+        self.global_state = GLOBAL_STATE in observation_sizes
         self.action_counts = action_counts
         self.agent_networks = nn.ModuleDict({
             key: AgentQNetwork(
@@ -91,7 +94,8 @@ class QMIXLearner(nn.Module):
             for key in self.agent_keys
         })
 
-        state_size = sum(observation_sizes[key] for key in self.agent_keys)
+        state_size = (observation_sizes[GLOBAL_STATE] if self.global_state
+                      else sum(observation_sizes[key] for key in self.agent_keys))
 
         self.mixer = QMixer(
             agent_count = len(self.agent_keys),
@@ -187,15 +191,14 @@ class QMIXLearner(nn.Module):
             dtype = torch.float32,
         )
 
-        central_states = torch.cat(
-            [states[key] for key in self.agent_keys],
-            dim = 1,
-        )
-
-        next_central_states = torch.cat(
-            [next_states[key] for key in self.agent_keys],
-            dim = 1,
-        )
+        if self.global_state:
+            central_states, next_central_states = (
+                torch.stack([transition[part][GLOBAL_STATE] for transition in transitions])
+                for part in ("states", "next_states")
+            )
+        else:
+            central_states = torch.cat([states[key] for key in self.agent_keys], dim = 1)
+            next_central_states = torch.cat([next_states[key] for key in self.agent_keys], dim = 1)
 
         return {
             "states": states,

@@ -29,7 +29,7 @@ from fighting_fire_together.studies.reevaluation import EPISODES, HELD_OUT, SEED
 from fighting_fire_together.curriculum import scenario_label
 from fighting_fire_together.env import BURNING, base_env_config, make_env
 from fighting_fire_together.evaluation import run_episodes, seed_everything
-from fighting_fire_together.policies import LearnedPolicy
+from fighting_fire_together.policies import trained_policy
 from fighting_fire_together.training import load_checkpoint
 from fighting_fire_together.video import GifRecorder
 
@@ -103,7 +103,7 @@ for scenario in HELD_OUT:
     trivial = trivial_seeds(models["mappo"][1]["env_config"], scenario)
     contained = {}
     for family, (learner, saved) in models.items():
-        records = run_episodes(LearnedPolicy(learner), saved["env_config"], scenario,
+        records = run_episodes(trained_policy(learner, saved), saved["env_config"], scenario,
                                episodes=EPISODES, seed=SEED)
         contained[family] = {SEED + i: r["contained"] for i, r in enumerate(records)}
     groups: dict[str, list[int]] = {g: [] for g in GROUPS}
@@ -123,7 +123,7 @@ for scenario in HELD_OUT:
         for family, (learner, saved) in models.items():
             folder = OUT / label / "tmp"
             recorder = GifRecorder(folder, title=f"{family.upper()} {chosen[family].name}  |  {group}")
-            run_episodes(LearnedPolicy(learner), saved["env_config"], scenario,
+            run_episodes(trained_policy(learner, saved), saved["env_config"], scenario,
                          episodes=1, seed=seed, recorder=recorder)
             for path in recorder.paths:
                 path.rename(OUT / label / f"{group}_seed{seed}_{family}.gif")

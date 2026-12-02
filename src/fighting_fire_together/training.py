@@ -12,7 +12,7 @@ import torch
 
 from . import ippo, mappo, mappo_global  # noqa: F401 - registers the algorithms
 from .curriculum import Stage, scenario_label
-from .env import make_env
+from .env import GLOBAL_STATE, make_env
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
 from .policies import LearnedPolicy, QMIXPolicy
@@ -302,6 +302,7 @@ def train_qmix(
         action_counts = {
             key: int(env.action_space["moves"][key].n)
             for key in states
+            if key != GLOBAL_STATE
         }
 
         learner = QMIXLearner(

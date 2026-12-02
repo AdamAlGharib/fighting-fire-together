@@ -132,8 +132,12 @@ Training writes `model.pt` (actor, critic, and value-normalization weights plus 
 ## QMIX
 QMIX trains decentralized agent Q-networks using a centralized mixing network.
 Each agent predicts movement-action values from its local observation. During
-training, the mixer combines selected-action values using concatenated team
-observations. Nonnegative mixing weights enforce monotonicity.
+training, the mixer combines selected-action values conditioned on the
+environment's privileged global state when it provides one (`global_critic_state`,
+as for `mappo_global`), otherwise on the team's concatenated observations.
+Nonnegative mixing weights enforce monotonicity. The studies evaluate QMIX
+checkpoints like any other (`policies.trained_policy`); `core-realistic` has a
+`qmix` arm on the final setup.
 ```bash
 # Trains a team using qmix
 python -m fighting_fire_together train --algorithm qmix \

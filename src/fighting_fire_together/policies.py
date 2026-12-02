@@ -84,6 +84,12 @@ class QMIXPolicy:
         return self.learner.select_actions(states, epsilon = 0.0)
 
 
+def trained_policy(learner: PPOLearner | QMIXLearner, saved: dict) -> Policy:
+    """Evaluation policy for a checkpoint from ``training.load_checkpoint``: greedy actions of
+    QMIX's agent networks or of the PPO actors."""
+    return QMIXPolicy(learner) if saved["algorithm"] == "qmix" else LearnedPolicy(learner)
+
+
 def step_toward(position: tuple[int, int], target: tuple[int, int]) -> int:
     """Move along the longer axis until the target is inside the 3x3 suppression square."""
     dx, dy = target[0] - position[0], target[1] - position[1]

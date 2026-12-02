@@ -23,7 +23,7 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
 - house-clearance (4.19): FINAL_ENV (houses 3 tiles from fire starts and each other).
     memory_critic, threat_reports, scouts_threat
 - core-realistic (4.20): the 4.10-4.11 comparison on FINAL_ENV: nearest, memory, ippo_nearest,
-    ippo_memory, memory_critic (links to house-clearance's control)
+    ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX, mixer on the global state)
 
 An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
 of a study share one budget.
@@ -168,6 +168,9 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
         "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
         # Same as house-clearance's control: its run folders are linked here, not retrained.
         "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
+        # QMIX on the same setup: memory reports, the mixer conditioned on the global state;
+        # learns from the shared task reward only (no shaping terms).
+        "qmix": ("qmix", FINAL_SETUP, CURRICULUM_300K),
     },
 }
 CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
