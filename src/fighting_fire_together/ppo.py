@@ -44,7 +44,7 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
     receiving agent. That is the same information as the global coordinates plus
     the agent's position, but "move toward the sign of dx" no longer has to be
     learned as a subtraction. Variants may add per-report inputs
-    (``env.report_features``, e.g. cluster sizes). The action mask goes last:
+    (``env.report_features``, e.g. closeness to a house). The action mask goes last:
     ``Actor`` reads it from there to rule out invalid moves. If the environment
     provides a privileged global state, it is added under ``GLOBAL_STATE`` for
     centralized critics; actors never read it.

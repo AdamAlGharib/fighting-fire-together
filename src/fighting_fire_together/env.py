@@ -84,7 +84,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
     With ``scouts_always_move``, scouts cannot choose STILL (a drone patrols; a move
     into a wall is masked, so it turns instead of stopping).
 
-    Variants (subclasses with their own ``variant`` name, e.g. clustering.py)
+    Variants (subclasses with their own ``variant`` name, e.g. reports.py)
     change the scout reports; ``make_env`` builds one from a config.
     """
 
@@ -337,8 +337,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
         The scouts' latest reports plus burning tiles inside an extinguisher's own
         view. Shaping toward these rewards following what they were told, never
-        fires they have no way of knowing about. This is the hook the meta-map
-        work replaces with fire-cluster centres.
+        fires they have no way of knowing about. The meta-map variant (reports.py)
+        adds the fires in the team's shared memory.
         """
         visible = np.zeros((self.size, self.size), dtype=bool)
         for i in range(self.scout_count, self.agent_count):
@@ -822,7 +822,7 @@ def base_env_config(config: dict[str, Any]) -> dict[str, Any]:
     """The part of a (variant's) environment config the base environment accepts.
 
     For references such as random movement and the oracle, which play the same episodes in
-    the base environment: variant-only options (``variant``, cluster options) are
+    the base environment: variant-only options (``variant``, report options) are
     dropped. Derived from the base constructor, so new variant options need no list update.
     """
     accepted = inspect.signature(FightingFireTogetherEnv.__init__).parameters
@@ -832,6 +832,11 @@ def base_env_config(config: dict[str, Any]) -> dict[str, Any]:
 def make_env(**config: Any) -> FightingFireTogetherEnv:
     """Build the environment variant named by ``config["variant"]`` (default: the base one)."""
     name = config.pop("variant", "default")
+    if name == "clusters":
+        raise ValueError(
+            "variant 'clusters' (fire-cluster reports) was removed; the meta-map now reports fire "
+            "tiles (variant 'meta_map'). Runs trained with cluster reports load from commit 199bd7d."
+        )
     if name not in FightingFireTogetherEnv.variants:
         raise ValueError(f"unknown environment variant {name!r}")
     return FightingFireTogetherEnv.variants[name](**config)

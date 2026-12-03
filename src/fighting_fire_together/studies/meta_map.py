@@ -2,7 +2,10 @@
 
 All arms share one setup (``SETTINGS``): map size 21, 150-step limit, two scouts and three
 extinguishers, and the training fixes of 4.8 (wait-step mask, coverage weight 0.5, position
-sharing, per-extinguisher rewards). Studies follow the project's development, old fire first:
+sharing, per-extinguisher rewards). Studies follow the project's development, old fire first.
+Every study up to qmix-longer ran with *cluster* reports (centre and size of grouped fire; commit
+199bd7d); the meta-map now reports fire tiles, so re-running one of those arms trains the tile
+version (no-clusters checks that this changes nothing).
 
 Old fire (beta 0.99, 3-step cooldown, 1x1 houses unless stated):
 - cluster-study (4.10): what scouts report and what the critic sees
@@ -23,9 +26,16 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
 - house-clearance (4.19): FINAL_ENV (houses 3 tiles from fire starts and each other).
     memory_critic, threat_reports, scouts_threat
 - core-realistic (4.20): the 4.10-4.11 comparison on FINAL_ENV: nearest, memory, ippo_nearest,
-    ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX, mixer on the global
-    state), qmix_clear (QMIX's first implementation, buffer cleared at scenario changes), and on it
-    qmix_buffer, qmix_epsilon, qmix_target (one training setting each)
+    ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX: recurrent agent
+    networks, mixer on the global state), qmix_ff (feed-forward agent networks), qmix_clear (the first
+    implementation: feed-forward, buffer cleared at scenario changes), and on it qmix_buffer,
+    qmix_epsilon, qmix_target (one training setting each)
+    memory_tiles (clustering ablation: memory_critic with single-tile reports and targets)
+- qmix-longer (4.20): qmix and memory_critic on FINAL_SETUP at 450k steps
+- no-clusters: memory_critic at 350k steps with clustering removed (tile reports and targets, no
+    fire clusters in the critic's state), against the clustered runs at 300k and 450k
+- qmix-scouts: QMIX at 350k on the no-clusters setup: qmix (control), qmix_scout_reward (the
+    scouts' search rewards in the team reward), qmix_scouts_move (scouts cannot stay put)
 
 An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
 of a study share one budget.
@@ -81,13 +91,16 @@ SETTINGS = {
         "agent_coverage": True,
     },
 }
-CLUSTERS = {"variant": "clusters", "cluster_radius": 2, "cluster_slots": 3}
+META_MAP = {"variant": "meta_map", "report_slots": 3}  # Reports from the team's memory (4.10).
 GLOBAL_CRITIC = {"global_critic_state": True}
-MEMORY_CRITIC = {**CLUSTERS, "report_source": "memory", **GLOBAL_CRITIC}  # Best setup of 4.10.
+MEMORY_CRITIC = {**META_MAP, "report_source": "memory", **GLOBAL_CRITIC}  # Best setup of 4.10.
 # Work-splitting study (4.15): 1.5x the budget. The control scales the default curriculum; the
 # rebalanced one spends half the budget on three fires (fixed and random tiles) while every
 # other scenario keeps at least 45k steps (the default gives each 50k at 200k).
 CURRICULUM_300K = "1@0.03:75000,2@0.05:75000,3@0.06:75000,random@0.08:75000"
+# QMIX's longer run (4.20): 1.5x the budget again, with the control retrained at the same budget.
+CURRICULUM_450K = "1@0.03:112500,2@0.05:112500,3@0.06:112500,random@0.08:112500"
+CURRICULUM_350K = "1@0.03:87500,2@0.05:87500,3@0.06:87500,random@0.08:87500"
 REBALANCED_300K = "1@0.03:45000,2@0.05:60000,3@0.06:75000,random3@0.06:75000,random@0.08:45000"
 # Scout-search (4.16) and house-protection (4.17): rectangular buildings in every arm.
 HOUSES = {**MEMORY_CRITIC, "building_shapes": [[2, 2], [2, 3], [1, 2]]}
@@ -100,23 +113,24 @@ REALISTIC_FIRE = {"beta": 0.95, "reignition_cooldown": 15}
 # start and from each other. FINAL_SETUP adds the best method (memory reports, global critic).
 FINAL_ENV = {"building_shapes": HOUSES["building_shapes"], **REALISTIC_FIRE, "building_clearance": 3}
 FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
-# QMIX settings tested against the default (buffer 2000, exploration decays over 10k steps, target
-# sync every 50 updates). A 20k buffer needs about 6 GB at map size 21 (request 12 GB).
-QMIX_CLEAR = {"keep_buffer": False}
+# QMIX settings tested against the first implementation (feed-forward; buffer 2000, exploration decays
+# over 10k steps, target sync every 50 updates). A 20k buffer needs about 6 GB at map size 21 (request 12 GB).
+QMIX_FF = {"recurrent": False, "batch_size": 32, "buffer_capacity": 2000}
+QMIX_CLEAR = {**QMIX_FF, "keep_buffer": False}
 QMIX_BUFFER = {"buffer_capacity": 20_000}
 QMIX_EPSILON = {"epsilon_decay_steps": 150_000}
 QMIX_TARGET = {"target_update_interval": 200}
 STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTINGS[, curriculum])
     "cluster-study": {
         "nearest": ("mappo", {}),
-        "view": ("mappo", {**CLUSTERS, "report_source": "view"}),
-        "memory": ("mappo", {**CLUSTERS, "report_source": "memory"}),
-        "view_critic": ("mappo_global", {**CLUSTERS, "report_source": "view", **GLOBAL_CRITIC}),
+        "view": ("mappo", {**META_MAP, "report_source": "view"}),
+        "memory": ("mappo", {**META_MAP, "report_source": "memory"}),
+        "view_critic": ("mappo_global", {**META_MAP, "report_source": "view", **GLOBAL_CRITIC}),
         "memory_critic": ("mappo_global", MEMORY_CRITIC),
     },
     "ippo-cluster-study": {
         "ippo_nearest": ("ippo", {}),
-        "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory"}),
+        "ippo_memory": ("ippo", {**META_MAP, "report_source": "memory"}),
     },
     "work-splitting": {
         "memory_critic": ("mappo_global", MEMORY_CRITIC, CURRICULUM_300K),
@@ -172,20 +186,43 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
     },
     "core-realistic": {
         "nearest": ("mappo", FINAL_ENV, CURRICULUM_300K),
-        "memory": ("mappo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
+        "memory": ("mappo", {**META_MAP, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
         "ippo_nearest": ("ippo", FINAL_ENV, CURRICULUM_300K),
-        "ippo_memory": ("ippo", {**CLUSTERS, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
+        "ippo_memory": ("ippo", {**META_MAP, "report_source": "memory", **FINAL_ENV}, CURRICULUM_300K),
         # Same as house-clearance's control: its run folders are linked here, not retrained.
         "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
-        # QMIX on the same setup: memory reports, the mixer conditioned on the global state, the
-        # task reward only, the replay buffer kept across curriculum scenarios (the default).
+        # Clustering ablation: memory_critic with tile reports and targets instead of clusters
+        # (trained before clustering was removed; the same as FINAL_SETUP since).
+        "memory_tiles": ("mappo_global", FINAL_SETUP, CURRICULUM_300K),
+        # QMIX on the same setup: memory reports, the mixer conditioned on the global state, the task
+        # reward only, recurrent agent networks trained on whole episodes (the defaults; ~1.3 h per run).
         "qmix": ("qmix", FINAL_SETUP, CURRICULUM_300K),
-        # The first implementation (a new buffer at every scenario change), and training settings
-        # scaled to 300k-step runs, one at a time on top of it: none helped (report notes 4.20).
+        # Feed-forward agent networks (QMIX_FF: the first implementation's networks and batches) with the
+        # buffer kept; then with a new buffer at every scenario change (the first implementation), and
+        # training settings scaled to 300k-step runs, one at a time on top of that: none helped (4.20).
+        "qmix_ff": ("qmix", {**FINAL_SETUP, "qmix": QMIX_FF}, CURRICULUM_300K),
         "qmix_clear": ("qmix", {**FINAL_SETUP, "qmix": QMIX_CLEAR}, CURRICULUM_300K),
         "qmix_buffer": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_BUFFER}}, CURRICULUM_300K),
         "qmix_epsilon": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_EPSILON}}, CURRICULUM_300K),
         "qmix_target": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_TARGET}}, CURRICULUM_300K),
+    },
+    "qmix-longer": {
+        # Recurrent QMIX was still improving at 300k steps: both at 450k (about 2 h per run).
+        "qmix": ("qmix", FINAL_SETUP, CURRICULUM_450K),
+        "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_450K),
+    },
+    "no-clusters": {
+        # The final setup after clustering was removed (tile reports and targets, no fire clusters
+        # in the critic's state); compared with the clustered memory_critic runs at 300k and 450k.
+        "memory_critic": ("mappo_global", FINAL_SETUP, CURRICULUM_350K),
+    },
+    "qmix-scouts": {
+        # QMIX scouts idle and hug walls on the task reward alone (report notes 4.20). On the
+        # no-clusters setup, with a retrained control: the scouts' search rewards added to the team
+        # reward, or scouts that cannot stay put (the 4.16 option).
+        "qmix": ("qmix", FINAL_SETUP, CURRICULUM_350K),
+        "qmix_scout_reward": ("qmix", {**FINAL_SETUP, "qmix": {"scout_reward": True}}, CURRICULUM_350K),
+        "qmix_scouts_move": ("qmix", {**FINAL_SETUP, "scouts_always_move": True}, CURRICULUM_350K),
     },
 }
 CURRICULUM_STAGES = parse_curriculum(CURRICULUM)

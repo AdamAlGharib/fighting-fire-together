@@ -13,15 +13,16 @@ Scouts (per scout step):
 - rescanned:       stale cells (unseen for ``stale_after`` steps, or never) brought into view.
 - stale_cells:     stale interior cells (lower = fresher team map).
 - missed_fire:     share of burning cells the team memory does not hold.
-- phantom_reports: share of broadcast cluster reports with no burning tile within the cluster
-                   radius of their centre: remembered fire that has burnt out (cluster reports only).
+- phantom_reports: share of broadcast reports of a tile that no longer burns: remembered fire
+                   that has burnt out or been put out (meta-map reports only).
 
-Extinguishers (steps on which the true fire forms at least two clusters, radius 2; "working" a
-cluster = within 2 moves of having its centre in the 3x3 suppression square):
-- attended:        share of clusters somebody is working (higher = more fires fought at once).
-- doubled:         share of those steps on which two or more extinguishers work the same cluster
-                   while another cluster has nobody (piling on).
-- away:            share of extinguishers working no cluster, on steps with an unattended cluster.
+Extinguishers (steps with at least two separate fires; a fire is a connected burning region, tiles
+touching on a side or corner; "working" a fire = within 2 moves of having one of its tiles in the
+3x3 suppression square):
+- attended:        share of fires somebody is working (higher = more fires fought at once).
+- doubled:         share of those steps on which two or more extinguishers work the same fire
+                   while another fire has nobody (piling on).
+- away:            share of extinguishers working no fire, on steps with an unattended fire.
 - backtrack:       share of extinguisher moves back to the tile left on the previous move.
 
 Houses:
@@ -47,7 +48,6 @@ from pathlib import Path
 
 import numpy as np
 
-from fighting_fire_together.clustering import cluster_fires
 from fighting_fire_together.curriculum import scenario_label
 from fighting_fire_together.env import BURNING, BURNT, MOVE_OFFSETS, STILL, base_env_config
 from fighting_fire_together.evaluation import run_episodes
@@ -58,22 +58,38 @@ from fighting_fire_together.training import load_checkpoint
 SCENARIOS = [("2", 0.05), ("3", 0.06), ("2", 0.08), ("3", 0.08), ("random3", 0.06)]
 EPISODES = 50
 SEED = 20000
-RADIUS = 2
 ATTEND_MOVES = 2
 ROLES = {
     "Scouts": [("idle", "Idle", "%"), ("at_wall", "Next to the wall", "%"),
                ("rescanned", "Stale cells re-scanned per scout step", "{:.1f}"),
                ("stale_cells", "Stale cells", "{:.0f}"), ("missed_fire", "Burning cells not in memory", "%"),
                ("phantom_reports", "Reports of burnt-out fire", "%")],
-    "Extinguishers": [("attended", "Fire clusters attended", "%"),
-                      ("doubled", "Doubled up while a cluster is unattended", "%"),
-                      ("away", "Away from every cluster (unattended steps)", "%"),
+    "Extinguishers": [("attended", "Fires attended", "%"),
+                      ("doubled", "Doubled up while a fire is unattended", "%"),
+                      ("away", "Away from every fire (unattended steps)", "%"),
                       ("backtrack", "Back-and-forth", "%")],
     "Houses": [("lost_near", "Houses lost, fire started within 1 tile", "%"),
                ("lost_mid", "Houses lost, fire started 2-3 tiles away", "%"),
                ("lost_far", "Houses lost, fire started 4+ tiles away", "%")],
 }
 METRICS = [metric for rows in ROLES.values() for metric, _, _ in rows]
+
+
+def separate_fires(burning: np.ndarray) -> list[list[tuple[int, int]]]:
+    """Connected burning regions (tiles touching on a side or corner), each a list of (x, y)."""
+    left = {(int(x), int(y)) for y, x in np.argwhere(burning)}
+    fires = []
+    while left:
+        stack, fire = [left.pop()], []
+        while stack:
+            x, y = stack.pop()
+            fire.append((x, y))
+            for neighbour in [(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]:
+                if neighbour in left:
+                    left.remove(neighbour)
+                    stack.append(neighbour)
+        fires.append(fire)
+    return fires
 
 
 class BehaviourRecorder:
@@ -123,20 +139,18 @@ class BehaviourRecorder:
         self.values["stale_cells"].append(float(self.stale.sum()))
         if burning.any():
             self.values["missed_fire"].append(float((burning & ~env._known_fire).sum() / burning.sum()))
-        r = getattr(env, "cluster_radius", None)  # Cluster reports only.
-        if r is not None:
-            for has, x, y, _ in env.hand_coded_messages():
+        if getattr(env, "report_source", None) is not None:  # Meta-map reports only.
+            for has, x, y in env.hand_coded_messages():
                 if has:
-                    window = burning[max(0, y - r):y + r + 1, max(0, x - r):x + r + 1]
-                    self.values["phantom_reports"].append(float(not window.any()))
+                    self.values["phantom_reports"].append(float(not burning[y, x]))
 
     def _extinguishers(self, env, burning) -> None:
-        ys, xs = np.nonzero(burning)
-        clusters = cluster_fires(zip(xs.tolist(), ys.tolist(), strict=True), RADIUS)
-        if len(clusters) < 2:
+        fires = separate_fires(burning)
+        if len(fires) < 2:
             return
-        moves = np.asarray([[env._moves_to_cover(env.agent_position(i), c[:2], 1) for c in clusters]
-                            for i in range(env.scout_count, env.agent_count)])  # [agent, cluster]
+        moves = np.asarray([[min(env._moves_to_cover(env.agent_position(i), tile, 1) for tile in fire)
+                             for fire in fires]
+                            for i in range(env.scout_count, env.agent_count)])  # [agent, fire]
         near = moves <= ATTEND_MOVES
         attended = near.any(axis=0)
         self.values["attended"].append(float(attended.mean()))
@@ -189,7 +203,7 @@ def measure(policy, env_config: dict) -> dict[str, dict]:
 def measure_run(run: Path) -> None:
     learner, saved = load_checkpoint(run / "model.pt")
     results = measure(trained_policy(learner, saved), saved["env_config"])
-    record = {"episodes": EPISODES, "seed": SEED, "radius": RADIUS, "results": results}
+    record = {"episodes": EPISODES, "seed": SEED, "results": results}
     (run / "behaviour.json").write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps(results), flush=True)
 

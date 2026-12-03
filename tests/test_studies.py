@@ -1,5 +1,7 @@
 """The studies package: registry of the meta-map studies and the analysis tools."""
 
+import numpy as np
+
 from fighting_fire_together.studies.meta_map import STUDIES, arm_spec, run_folder, study_budget
 
 
@@ -57,3 +59,12 @@ def test_greedy_scout_searches_more_than_random_movement():
         run_episodes(policy, config, ("1", 0.0), episodes=2, seed=0, recorder=recorder)
         rescanned[name] = sum(recorder.values["rescanned"])
     assert rescanned["greedy"] > rescanned["random"]
+
+
+def test_separate_fires_are_connected_burning_regions():
+    from fighting_fire_together.studies.behaviour import separate_fires
+
+    burning = np.zeros((7, 7), dtype=bool)
+    burning[1, 1] = burning[2, 2] = True  # Touching at a corner: one fire.
+    burning[4, 4] = burning[4, 5] = True  # [y, x]: tiles (4, 4) and (5, 4).
+    assert sorted(sorted(fire) for fire in separate_fires(burning)) == [[(1, 1), (2, 2)], [(4, 4), (5, 4)]]
