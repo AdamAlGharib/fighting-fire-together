@@ -14,6 +14,7 @@ import numpy as np
 
 from .env import EAST, NORTH, SOUTH, STILL, WEST, FightingFireTogetherEnv
 from .ppo import PPOLearner, encode_observations
+from .qmix import QMIXLearner
 
 
 class Policy(Protocol):
@@ -70,6 +71,28 @@ class OraclePolicy:
             claimed.add(target)
             moves[str(i)] = step_toward((x, y), target)
         return moves
+
+
+class QMIXPolicy:
+    """Choose greedy valid movements using trained QMIX agent networks"""
+
+    def __init__(self, learner: QMIXLearner):
+        self.learner = learner
+        self.hidden = None  # Recurrent QMIX: this policy's own hidden state, reset per episode.
+
+    def moves(self, env, observations):
+        states = encode_observations(env, observations)
+        if not self.learner.recurrent:
+            return self.learner.select_actions(states, epsilon = 0.0)
+        if self.hidden is None or env.upstream.step_count == 0:
+            self.hidden = self.learner.initial_hidden()
+        return self.learner.select_actions(states, 0.0, self.hidden)
+
+
+def trained_policy(learner: PPOLearner | QMIXLearner, saved: dict) -> Policy:
+    """Evaluation policy for a checkpoint from ``training.load_checkpoint``: greedy actions of
+    QMIX's agent networks or of the PPO actors."""
+    return QMIXPolicy(learner) if saved["algorithm"] == "qmix" else LearnedPolicy(learner)
 
 
 def step_toward(position: tuple[int, int], target: tuple[int, int]) -> int:

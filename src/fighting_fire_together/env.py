@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, ClassVar
 
 import gym_multigrid  # noqa: F401 - registers the upstream environment id
 import gymnasium as gym
@@ -12,11 +13,13 @@ from gym_multigrid.core.constants import STATE_IDX_TO_COLOR_WILDFIRE
 from gym_multigrid.envs.wildfire import WildfireEnv
 from gymnasium import spaces
 
-FIRE_STAGES = ("1", "2", "3", "random")
+FIRE_STAGES = ("1", "2", "3", "random", "random2", "random3")  # randomN: N fires at random tiles
 HEALTHY, BURNING, BURNT, NO_TREE = 0, 1, 2, -1
 # Movement actions (gym_multigrid WildfireActions); y grows southward.
 STILL, NORTH, EAST, SOUTH, WEST = range(5)
 MOVE_OFFSETS = {NORTH: (0, -1), EAST: (1, 0), SOUTH: (0, 1), WEST: (-1, 0)}
+# Key of the privileged global state in encoded observations (see global_state).
+GLOBAL_STATE = "global"
 
 
 def encode_hand_coded_message(
@@ -69,7 +72,28 @@ class FightingFireTogetherEnv(gym.Wrapper):
     With ``share_positions`` (and communication on), extinguishers also
     broadcast their positions; each one then observes, per scout report, how
     many teammates are closer to the reported fire than itself.
+
+    Buildings are 1x1 by default; ``building_shapes`` (e.g. ``[(2, 2), (2, 3), (1, 2)]``)
+    places one rectangular building per (width, height) instead. A building is lost
+    once any of its tiles burns, or is still burning at the step limit.
+    ``building_clearance`` c keeps every building tile at least c tiles (Chebyshev) from
+    where fires start (fixed ignition tiles; random-stage fires are drawn away from
+    buildings) and leaves a gap of at least c tiles between buildings. The default 1
+    only keeps fires off building tiles and buildings from touching.
+
+    With ``scouts_always_move``, scouts cannot choose STILL (a drone patrols; a move
+    into a wall is masked, so it turns instead of stopping).
+
+    Variants (subclasses with their own ``variant`` name, e.g. reports.py)
+    change the scout reports; ``make_env`` builds one from a config.
     """
+
+    variant: ClassVar[str] = "default"
+    variants: ClassVar[dict[str, type[FightingFireTogetherEnv]]] = {}
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        FightingFireTogetherEnv.variants[cls.variant] = cls
 
     def __init__(
         self,
@@ -96,6 +120,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
         random_spawn: bool = False,
         agent_coverage: bool = False,
         share_positions: bool = False,
+        building_shapes: list | tuple | None = None,
+        scouts_always_move: bool = False,
+        building_clearance: int = 1,
         **upstream_options: Any,
     ) -> None:
         if scout_count < 1 or extinguisher_count < 1:
@@ -130,7 +157,17 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.communication_enabled = communication_enabled
-        self.building_count = max(0, building_count)
+        self.building_shapes = (
+            None if building_shapes is None else [tuple(map(int, shape)) for shape in building_shapes]
+        )
+        if self.building_shapes and any(w < 1 or h < 1 for w, h in self.building_shapes):
+            raise ValueError("building_shapes must be (width, height) pairs of at least 1")
+        self.building_count = len(self.building_shapes) if self.building_shapes else max(0, building_count)
+        if building_clearance < 1:
+            raise ValueError("building_clearance must be at least 1")
+        self.building_clearance = int(building_clearance)
+        self.scouts_always_move = scouts_always_move
+        self.buildings: list[frozenset[tuple[int, int]]] = []
         self.building_loss_penalty = building_loss_penalty
         self.coverage_weight = coverage_weight
         self.shaping_gamma = shaping_gamma
@@ -240,6 +277,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         x, y = self.agent_position(agent_index)
         for action, (dx, dy) in MOVE_OFFSETS.items():
             mask[action] = 1 <= x + dx <= self.size - 2 and 1 <= y + dy <= self.size - 2
+        if self.scouts_always_move and agent_index < self.scout_count and mask[1:].any():
+            mask[STILL] = 0
         return mask
 
     def set_fire_stage(self, stage: str, alpha: float | None = None) -> None:
@@ -298,8 +337,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
         The scouts' latest reports plus burning tiles inside an extinguisher's own
         view. Shaping toward these rewards following what they were told, never
-        fires they have no way of knowing about. This is the hook the meta-map
-        work replaces with fire-cluster centres.
+        fires they have no way of knowing about. The meta-map variant (reports.py)
+        adds the fires in the team's shared memory.
         """
         visible = np.zeros((self.size, self.size), dtype=bool)
         for i in range(self.scout_count, self.agent_count):
@@ -307,7 +346,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         ys, xs = np.nonzero((self.tree_states() == BURNING) & visible)
         known = set(zip(xs.tolist(), ys.tolist(), strict=True))
         if self.communication_enabled:
-            known |= {(int(x), int(y)) for has_target, x, y in self.messages if has_target}
+            known |= {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
         return sorted(known)
 
     def reward_groups(self) -> dict[str, list[int]]:
@@ -354,9 +393,9 @@ class FightingFireTogetherEnv(gym.Wrapper):
         inside the suppression square; ties go to the lower agent id, so every
         report has exactly one extinguisher with 0. Zero where there is no report.
         """
-        result = np.zeros(self.scout_count, dtype=np.int64)
+        result = np.zeros(len(self.messages), dtype=np.int64)
         others = [j for j in range(self.scout_count, self.agent_count) if j != agent_index]
-        for r, (has_target, x, y) in enumerate(self.messages):
+        for r, (has_target, x, y) in enumerate(self.messages[:, :3]):
             if not has_target:
                 continue
             target = (int(x), int(y))
@@ -387,6 +426,26 @@ class FightingFireTogetherEnv(gym.Wrapper):
         offsets = np.abs(np.asarray(targets)[:, None, :] - agents[None, :, :])
         moves = np.clip(offsets - reach, 0, None).sum(axis=-1)
         return float(moves.min(axis=1).sum())
+
+    def report_features(self, messages: np.ndarray) -> np.ndarray:
+        """Extra per-report inputs for the actors, beyond [has_target, dx, dy] (none here)."""
+        return np.zeros((len(messages), 0), dtype=np.float32)
+
+    def global_state(self) -> np.ndarray | None:
+        """Privileged state for centralized critics; None when the variant has none."""
+        return None
+
+    def _read_messages(self, action: dict[str, Any]) -> np.ndarray:
+        """This step's reports from the joint action, one row per report."""
+        if not self.communication_enabled:
+            return np.zeros_like(self.messages)
+        if not self.action_space["messages"].contains(action.get("messages")):
+            raise ValueError("messages must contain [has_target, global_x, global_y] per scout")
+        messages = np.asarray(
+            [action["messages"][str(i)] for i in range(self.scout_count)], dtype=np.int64
+        )
+        messages[messages[:, 0] == 0] = 0  # Coordinates mean nothing without a target.
+        return messages
 
     # --- Grid state and visibility ---------------------------------------------------
     def tree_states(self) -> np.ndarray:
@@ -487,22 +546,34 @@ class FightingFireTogetherEnv(gym.Wrapper):
     # --- Scenario setup --------------------------------------------------------------
     def _set_curriculum_ignitions(self) -> None:
         trees = self.upstream.unburnt_trees
-        if self.fire_stage == "random":
-            # One ignition, as in stage 1. Use Gym's seeded RNG to pick its tile.
+        if self.fire_stage.startswith("random"):
+            # "random": one ignition, as in stage 1; "randomN": N ignitions. Use Gym's seeded
+            # RNG to pick the tiles (one draw for "random", so its episodes are unchanged).
+            count = int(self.fire_stage[len("random"):] or 1)
+            near = self._near_buildings()
             tiles = [
                 tuple(tree.pos)
                 for tree in trees
-                if not tree.agent_above and tuple(tree.pos) not in self.building_positions
+                if not tree.agent_above and tuple(tree.pos) not in near
             ]
-            if not tiles:
-                raise ValueError("Random fire stage needs a tile without an agent or building")
-            burning = {tiles[int(self.upstream.np_random.integers(len(tiles)))]}
+            if len(tiles) < count:
+                raise ValueError("Random fire stage needs tiles without an agent or building")
+            if count == 1:
+                burning = {tiles[int(self.upstream.np_random.integers(len(tiles)))]}
+            else:
+                picks = self.upstream.np_random.choice(len(tiles), size=count, replace=False)
+                burning = {tiles[int(k)] for k in picks}
         else:
             burning = set(self._fixed_ignitions[: int(self.fire_stage)])
         for tree in trees:
             x, y = map(int, tree.pos)
             self._set_tree_state(x, y, int((x, y) in burning))
         self.upstream.trees_on_fire = len(burning)
+
+    def _near_buildings(self) -> set[tuple[int, int]]:
+        """Tiles closer than ``building_clearance`` to a building: no fire may start there."""
+        reach = range(-self.building_clearance + 1, self.building_clearance)
+        return {(x + dx, y + dy) for x, y in self.building_positions for dx in reach for dy in reach}
 
     def _spawn_agents(self) -> None:
         """Put agents on distinct random tiles: no building, fire, or fixed ignition tile."""
@@ -537,8 +608,42 @@ class FightingFireTogetherEnv(gym.Wrapper):
             ys, xs = np.nonzero(self.tree_states() == HEALTHY)
             tiles = list(zip(xs.tolist(), ys.tolist(), strict=True))
             self.upstream.np_random.shuffle(tiles)
-        self.building_positions = set(tiles[: self.building_count])
+        c = self.building_clearance
+        if c > 1:
+            if self.fire_stage is not None:
+                starts = list(self._fixed_ignitions)
+            else:
+                ys, xs = np.nonzero(self.tree_states() == BURNING)
+                starts = list(zip(xs.tolist(), ys.tolist(), strict=True))
+            tiles = [(x, y) for x, y in tiles
+                     if all(max(abs(x - sx), abs(y - sy)) >= c for sx, sy in starts)]
+        if self.building_shapes is None and c == 1:
+            self.buildings = [frozenset({tile}) for tile in sorted(tiles[: self.building_count])]
+        else:
+            self.buildings = self._place_rectangles(tiles)
+        self.building_positions = set().union(*self.buildings) if self.buildings else set()
         self._lost_buildings = 0
+
+    def _place_rectangles(self, tiles: list[tuple[int, int]]) -> list[frozenset[tuple[int, int]]]:
+        """One rectangle per shape, anchored at the first allowed tile in the given order.
+
+        A footprint must lie inside the walls, use only allowed tiles (no fixed ignition,
+        no initial fire), and keep a gap of ``building_clearance`` tiles to the other buildings.
+        """
+        allowed, buildings, taken = set(tiles), [], set()
+        shapes = self.building_shapes or [(1, 1)] * self.building_count
+        reach = range(-self.building_clearance, self.building_clearance + 1)
+        for width, height in shapes:
+            for x, y in tiles:
+                footprint = {(x + i, y + j) for i in range(width) for j in range(height)}
+                halo = {(fx + dx, fy + dy) for fx, fy in footprint for dx in reach for dy in reach}
+                if footprint <= allowed and not halo & taken:
+                    buildings.append(frozenset(footprint))
+                    taken |= footprint
+                    break
+            else:
+                raise ValueError(f"no room for a {width}x{height} building")
+        return buildings
 
     # --- Observations ----------------------------------------------------------------
     def _observations(self) -> dict[str, Any]:
@@ -570,7 +675,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 result[str(i)]["closer_teammates"] = (
                     self.closer_teammates(i)
                     if self.communication_enabled and not is_scout
-                    else np.zeros(self.scout_count, dtype=np.int64)
+                    else np.zeros(len(self.messages), dtype=np.int64)
                 )
         return result
 
@@ -579,7 +684,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
             "healthy_trees": int((states == HEALTHY).sum()),
             "burnt_trees": self.upstream.burnt_trees,
             "burning_trees": self.upstream.trees_on_fire,
-            "buildings_saved": len(self.building_positions) - self._lost_buildings,
+            "buildings_saved": len(self.buildings) - self._lost_buildings,
             "steps": self.upstream.step_count,
             "coverage_loss": self._coverage_loss,
             "scout_coverage_loss": self._scout_coverage_loss,
@@ -610,16 +715,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
 
     def step(self, action: dict[str, Any]):
         moves = dict(action["moves"])
-        if self.communication_enabled:
-            if not self.action_space["messages"].contains(action.get("messages")):
-                raise ValueError("messages must contain [has_target, global_x, global_y] per scout")
-            new_messages = np.asarray(
-                [action["messages"][str(i)] for i in range(self.scout_count)], dtype=np.int64
-            )
-            # Coordinates have no meaning when has_target is false.
-            new_messages[new_messages[:, 0] == 0] = 0
-        else:
-            new_messages = np.zeros_like(self.messages)
+        new_messages = self._read_messages(action)
 
         # Extinguishers move every other step; scouts can move at every step.
         movers = self.moving_agents()
@@ -654,8 +750,8 @@ class FightingFireTogetherEnv(gym.Wrapper):
         # A building is lost once burnt. At the step limit, one still burning
         # counts as lost too: the episode ends before it could be saved.
         self._lost_buildings = sum(
-            bool(states[y, x] == BURNT or (truncated and states[y, x] == BURNING))
-            for x, y in self.building_positions
+            any(states[y, x] == BURNT or (truncated and states[y, x] == BURNING) for x, y in building)
+            for building in self.buildings
         )
         building_cost = (self._lost_buildings - old_lost) * self.building_loss_penalty
         healthy = int((states == HEALTHY).sum())
@@ -717,3 +813,30 @@ class FightingFireTogetherEnv(gym.Wrapper):
         }
         infos = {key: {**value, **metrics} for key, value in infos.items()}
         return self._observations(), rewards, terminated, truncated, infos
+
+
+FightingFireTogetherEnv.variants["default"] = FightingFireTogetherEnv
+
+
+def base_env_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The part of a (variant's) environment config the base environment accepts.
+
+    For references such as random movement and the oracle, which play the same episodes in
+    the base environment: variant-only options (``variant``, report options) are
+    dropped. Derived from the base constructor, so new variant options need no list update.
+    """
+    accepted = inspect.signature(FightingFireTogetherEnv.__init__).parameters
+    return {key: value for key, value in config.items() if key in accepted}
+
+
+def make_env(**config: Any) -> FightingFireTogetherEnv:
+    """Build the environment variant named by ``config["variant"]`` (default: the base one)."""
+    name = config.pop("variant", "default")
+    if name == "clusters":
+        raise ValueError(
+            "variant 'clusters' (fire-cluster reports) was removed; the meta-map now reports fire "
+            "tiles (variant 'meta_map'). Runs trained with cluster reports load from commit 199bd7d."
+        )
+    if name not in FightingFireTogetherEnv.variants:
+        raise ValueError(f"unknown environment variant {name!r}")
+    return FightingFireTogetherEnv.variants[name](**config)

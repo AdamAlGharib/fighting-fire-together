@@ -19,7 +19,7 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-from .env import FightingFireTogetherEnv
+from .env import GLOBAL_STATE, FightingFireTogetherEnv
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,11 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
     Each received report becomes [has_target, dx, dy]: the fire's offset from the
     receiving agent. That is the same information as the global coordinates plus
     the agent's position, but "move toward the sign of dx" no longer has to be
-    learned as a subtraction. The action mask goes last: ``Actor`` reads it from
-    there to rule out invalid moves.
+    learned as a subtraction. Variants may add per-report inputs
+    (``env.report_features``, e.g. closeness to a house). The action mask goes last:
+    ``Actor`` reads it from there to rule out invalid moves. If the environment
+    provides a privileged global state, it is added under ``GLOBAL_STATE`` for
+    centralized critics; actors never read it.
     """
     scale = env.size - 1
     result = {}
@@ -52,13 +55,14 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
         position = obs["position"].astype(np.float32)
         messages = obs["messages"].astype(np.float32)
         has_target = messages[:, :1]
-        offsets = has_target * (messages[:, 1:] - position) / scale  # Zero without a report.
+        offsets = has_target * (messages[:, 1:3] - position) / scale  # Zero without a report.
+        extra = env.report_features(messages)
         result[key] = torch.from_numpy(
             np.concatenate(
                 [
                     obs["map"],
                     obs["buildings"].astype(np.float32),
-                    np.concatenate([has_target, offsets], axis=1).ravel(),
+                    np.concatenate([has_target, offsets, extra], axis=1).ravel(),
                     obs["memory"],
                     position / scale,
                     # Optional, per report: teammates closer to it (env option
@@ -69,6 +73,9 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
                 ]
             ).astype(np.float32)
         )
+    state = env.global_state()
+    if state is not None:
+        result[GLOBAL_STATE] = torch.from_numpy(state.astype(np.float32))
     return result
 
 
@@ -170,7 +177,7 @@ class PPOLearner:
 
     def __init__(self, env: FightingFireTogetherEnv, states: dict, config: PPOConfig):
         self.config = config
-        self.agent_keys = sorted(states, key=int)
+        self.agent_keys = sorted((key for key in states if key != GLOBAL_STATE), key=int)
         self.scout_keys = [k for k in self.agent_keys if int(k) < env.scout_count]
         self.extinguisher_keys = [k for k in self.agent_keys if int(k) >= env.scout_count]
         hidden = config.hidden_size

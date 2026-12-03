@@ -106,7 +106,7 @@ class GifRecorder:
             self.labels[i].set_position((x + 0.3, y - 0.3))
         self.scouts.set_offsets(positions[: env.scout_count])
         self.extinguishers.set_offsets(positions[env.scout_count :])
-        reported = [(x, y) for has_target, x, y in env.messages if has_target]
+        reported = [(x, y) for has_target, x, y in env.messages[:, :3] if has_target]
         self.reports.set_offsets(reported if reported else np.empty((0, 2)))
         self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
         self.status.set_text(

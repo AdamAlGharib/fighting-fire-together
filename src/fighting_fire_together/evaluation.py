@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from .curriculum import Scenario, scenario_label
-from .env import FightingFireTogetherEnv
+from .env import FightingFireTogetherEnv, make_env
 from .policies import Policy
 
 
@@ -108,7 +108,7 @@ def run_episodes(
     if human:
         config["render_mode"] = "human"
     rng_state = (random.getstate(), np.random.get_state(), torch.get_rng_state())
-    env = FightingFireTogetherEnv(**config)
+    env = make_env(**config)
     records = []
     try:
         for episode in range(episodes):

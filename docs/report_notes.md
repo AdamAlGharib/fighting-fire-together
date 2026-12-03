@@ -26,6 +26,8 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 
 **How much to trust these numbers (details in 4.8, "Reliability").** Each contained percentage is the share of 20 fixed test episodes per scenario, averaged over two training seeds. The mask's improvement is consistent in every run (all four masked runs beat both unmasked runs on every scenario, by far more than evaluation noise) and matches the diagnosed mechanism, so we treat it as real; with only 2 seeds per arm it is not yet a formal significance result. Differences of about 10-15 points between the newer arms (e.g. coordination vs mask only) are within noise. Before the final report: re-evaluate on 100 episodes per scenario and train at least 3-5 seeds per arm. IPPO on the same settings (4.9) is roughly tied with MAPPO and also benefits fully from the fix.
 
+**Meta-map studies (4.10-4.15; Alliance cluster, size-21 map, 5 seeds, re-evaluated on 100 fresh episodes per scenario plus unseen spread rates).** Scouts report fire clusters from the team's shared memory instead of one visible tile, and MAPPO's critics read a privileged global state. (Clusters are outdated: an ablation found they add nothing over reporting remembered fire tiles, and they were removed; see 4.20, "Clusters removed".) This is the largest gain since the wait-step fix: three-fire containment 19% -> 50% at 200k steps (one-tile reports -> `memory_critic`), better on every seed in every scenario, including spread rates never trained on (4.10). Why it works: the extinguishers gain from *knowing* about fires the scouts saw earlier, carried in the messages; a reward pointing at remembered fires only helps where fires start on fixed tiles (4.12). The memory reports need centralized training: with IPPO they make learning unstable (4.11), and with a centralized critic no single privileged input carries the gain, because the reports already hold most of it (4.13). Intent messages ("I'm going to this fire, ETA N", hand-coded or learned) do not make extinguishers split (4.14); measured on the true fire, the team already attends as many fires as the oracle on two fires, and on three fires attended fires barely move while containment varies widely. What does help three fires is more training: 1.5x the budget adds +17 points (50% -> 67%), while shifting the same budget toward three fires does not (4.15). Open: the 200k results are undertrained; the gap to the oracle on three fires (67% vs 99%) remains.
+
 ## 2. Issues and fixes
 
 ### 2.1 Fire spread too fast: the task was close to unsolvable
@@ -174,7 +176,7 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 - **Cause.** Memoryless actors evaluated by their most likely move: when two moves are close in probability, or when the agent hovers around a learned spot, nothing stops it from undoing its previous step.
 - **Candidate fixes, compared in the memory study (4.7).** (a) Observe the previous move (one-hot of the move made on the agent's last movement turn): the cheapest memory, enough to learn "do not reverse". (b) Recurrent (GRU) actors trained on 16-step sequences, as in recurrent MAPPO; also lets an extinguisher keep acting on a report after the scout moves on, as the proposal planned.
 - **New metric.** Every evaluation now reports the back-and-forth rate per role (share of movement turns that return to the tile left on the previous movement turn), so the effect is measured, not eyeballed.
-- **Memory did not fix it (4.7),** so we diagnosed run 3 directly: 80 evaluation episodes, each extinguisher movement turn classified by what the agent knew (`scripts/diagnose_extinguishers.py`).
+- **Memory did not fix it (4.7),** so we diagnosed run 3 directly: 80 evaluation episodes, each extinguisher movement turn classified by what the agent knew (`studies/diagnostics.py`, removed after commit 50d7ad3; `studies/behaviour.py` now measures back-and-forth).
   - Jitter is rare with a fire in the agent's own view (6% of turns) and common when the only information is a scout report 11-15 tiles away (21% back-and-forth, 44% standing still).
   - It is *not* caused by the reports: of 808 reversals, only 4 followed a reported target that moved; 498 happened with the reported fire unchanged, and reports dropped out on only 89 of 3,752 turns.
   - The policy had simply not learned to follow distant reports: even the closest extinguisher moved toward the report on only 36% of its turns.
@@ -335,7 +337,7 @@ Findings:
 
 ### 4.8 Jitter study: wait-step masking and extinguisher coordination
 
-Same settings as the memory study's feedforward arm (MAPPO, 100k-step curriculum `1@0.03,2@0.05,3@0.06,random@0.08`, 25k each, replay 0.3, random spawn, discovery-only spotting), seeds 7 and 8, same 20-episode evaluation suite. Script: `scripts/run_jitter_study.py`. Outputs: `outputs/runs/100k/jitter-study/<arm>_seed<seed>/` (`training.json`, `extinguisher-diagnostics.txt` from `scripts/diagnose_extinguishers.py`), logs in `outputs/logs/100k/jitter-study/`.
+Same settings as the memory study's feedforward arm (MAPPO, 100k-step curriculum `1@0.03,2@0.05,3@0.06,random@0.08`, 25k each, replay 0.3, random spawn, discovery-only spotting), seeds 7 and 8, same 20-episode evaluation suite. Script: `studies/jitter.py`. Outputs: `outputs/runs/100k/jitter-study/<arm>_seed<seed>/` (`training.json`, and at the time `extinguisher-diagnostics.txt` from `studies/diagnostics.py`, removed after commit 50d7ad3), logs in `outputs/logs/100k/jitter-study/`.
 
 | arm (mean of seeds 7, 8) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 | ext. back-and-forth |
 |---|---|---|---|---|---|
@@ -350,7 +352,7 @@ Task reward (same order, stages 1/2/3/random): mask 0.1: -3.5/-5.2/-38.7/-20.9; 
 
 Per-seed contained: mask 0.5: 95/100/60/70% and 100/100/50/70%; coordination 0.5: 95/90/45/80% and 100/100/75/85%.
 
-Extinguisher behaviour on movement turns without a fire in own view (`extinguisher-diagnostics.txt`):
+Extinguisher behaviour on movement turns without a fire in own view (per-run diagnostics of the module removed after commit 50d7ad3):
 
 - Closest extinguisher moves toward a report: 36% (run 3) -> 70-71% (mask 0.5) -> 62-67% (coordination 0.5).
 - Moves toward a report by rank (0 = closest): mask 0.5: 72/67/53% and 72/63/65%; coordination 0.5: 64/64/69% and 74/69/73%. No division of labour in either.
@@ -391,7 +393,7 @@ To firm up before the final report: re-evaluate the existing checkpoints on 100 
 
 ### 4.9 IPPO vs MAPPO on the final settings
 
-IPPO trained on exactly the two best MAPPO arms of 4.8 (same settings, seeds 7 and 8, same 20-episode evaluation suite): `python scripts/run_jitter_study.py --study ippo-study --algorithm ippo --arms mask_cw0.5,coord_cw0.5`. Outputs: `outputs/runs/100k/ippo-study/`, logs in `outputs/logs/100k/ippo-study/`.
+IPPO trained on exactly the two best MAPPO arms of 4.8 (same settings, seeds 7 and 8, same 20-episode evaluation suite): `python -m fighting_fire_together.studies.jitter --study ippo-study --algorithm ippo --arms mask_cw0.5,coord_cw0.5`. Outputs: `outputs/runs/100k/ippo-study/`, logs in `outputs/logs/100k/ippo-study/`.
 
 | setup (mean of seeds 7, 8) | 1@0.03 | 2@0.05 | 3@0.06 | random@0.08 | training time |
 |---|---|---|---|---|---|
@@ -412,19 +414,244 @@ Findings:
 - **IPPO trains about 15-20% faster** (smaller critic inputs).
 - **No division of labour with IPPO either:** the closest extinguisher heads for a report about as often as the others (rank 0/1/2: 57-76% / 58-80% / 60-85%).
 
+**Later results (kept as reported above, for this setting: size 17, 100k steps, one-tile reports).** On the meta-map (4.11, size 21, 200k), IPPO and MAPPO stay tied with one-tile reports, while MAPPO with a global-state critic is clearly ahead once reports come from shared memory. On the final environment at 300k (4.20) the same holds: IPPO and MAPPO tie on one-tile reports, and MAPPO with the global-state critic is far ahead (+20 to +43 points over IPPO with memory reports).
+
+### 4.10 Meta-map: clusters from shared memory help; the global-state critic adds more
+
+> **Outdated: clusters (no longer used).** The runs in 4.10-4.20 up to commit 199bd7d used cluster reports, cluster coverage targets and clusters in the critic's state. A later ablation found clusters add nothing over reporting single remembered fire tiles, so clustering was removed; the conclusions about memory reports and the global-state critic stand. Reason and evidence: 4.20, "Clusters removed". Checkpoints trained with clusters load only from commit 199bd7d.
+
+Idea (team sketch): scouts report fire *clusters* (centre and size) instead of one tile, the clusters become the extinguishers' coverage targets, and a fire stays reported after the scout has moved on.
+
+- `clustering.py` (variant `"clusters"`; outdated, replaced by `reports.py` with variant `"meta_map"`, see 4.20 "Clusters removed"): scouts broadcast up to 3 clusters `[has, x, y, size]`, largest first, of the fires they see now (`report_source="view"`) or of the team's shared memory of known fires (`"memory"`, the meta-map). Coverage targets are the clusters the extinguishers know about, weighted by size.
+- `global_critic_state` with `mappo_global.py`: MAPPO whose critics read a privileged global state (true fire clusters, agent positions, building states, current reports, time) instead of the concatenated observations (task 6). Actors never see it.
+
+Setup (`--study cluster-study`): map size 21 with a 150-step limit (with 100 steps even the oracle contains only 80% of three-fire episodes), 200k steps (50k per stage), the best 4.8 settings, seeds 7-11, one Slurm task per run on the Alliance cluster Nibi (about 1 h each).
+
+**How results are reported from here on.** Each final model plays 100 fresh episodes per scenario (seeds 20000+, never used before) on the four training scenarios, on three spread rates no stage trained on, and on three fires at random tiles (`studies/reevaluation.py`). The training scenarios are not new environments: stages 1-3 use fixed ignition tiles and all stages the same buildings, so test episodes differ only in start tiles, spread randomness, and the random stage's ignition tile. Differences are paired (same seeds and episodes); a difference counts as real when its 95% CI over seeds excludes 0 and most seeds agree. How the agents behave is measured on 50 episodes per multi-fire scenario (`studies/behaviour.py`, 4.20). Full tables and per-seed counts: `outputs/runs/<budget>/reevaluation/` and `outputs/runs/<budget>/behaviour/`.
+
+**Old-fire result.** Three fires (0.06) contained: `nearest` 19%, `view` 20%, `memory` 40%, `view_critic` 41%, `memory_critic` 50% (oracle 99%). Memory reports beat one-tile reports on every seed and scenario (+11 to +28 points); clusters of what is in view do not (`view` ≈ `nearest`), so remembering fires, not clustering, is the useful part. The global-state critic added +9 to +21 over `view` and +5 to +12 over `memory` (significant on two of seven). `memory_critic` beat `nearest` on every scenario and seed (+16 to +41), including unseen spread rates and three fires at random tiles (38% vs 12%). **Final check: 4.20** (holds, more strongly).
+
+### 4.11 IPPO on the meta-map
+
+IPPO (local critics only): `ippo_nearest`, `ippo_memory` (`--study ippo-cluster-study`). **Old-fire result:** with one-tile reports IPPO and MAPPO tied (as in 4.9); with memory reports IPPO became unstable: two seeds learned as well as MAPPO, two collapsed late, one never learned (three fires 16 ± 19%). **Final check: 4.20**: IPPO no longer collapses but gains little from memory reports; the large gain needs the centralized global critic.
+
+### 4.12-4.14 Analyses whose code was removed
+
+Reproducible from commit 50d7ad3 (`--study source-study | critic-ablation | intent-study`); not re-run on the final environment.
+
+- **4.12 Messages vs targets** (`target_source`): the report source set both what scouts broadcast and what the coverage reward targets. Memory *messages* alone matched the full setup; memory *targets* alone helped only where fires start on fixed tiles (three fires at random tiles: 43% vs 31%, 5/0 seeds). The gain comes from extinguishers knowing where earlier-seen fires are.
+- **4.13 Critic ablation** (`global_state_drop`): zeroing the true fire clusters (outdated: no longer in the state, 4.20 "Clusters removed") or the agent positions in the critic's state left results within noise of the full state; the broadcast reports in the state already locate the known fires.
+- **4.14 Intent messages** ("I'm going to this fire, ETA N", `intent.py`, after a dispatch approach was dropped for its real-world weaknesses): hand-coded announcements changed nothing; learned ones were worse (−13 to −27 points, still improving at 200k with four times the actions). This study introduced the division-of-labour measure now in `studies/behaviour.py`: *attended* = share of fire clusters some extinguisher is working (outdated definition: since 4.20 "Clusters removed" a fire is a connected burning region). Old fire, three fires: `nearest` 27%, `memory_critic` 36%, oracle 48%.
+
+### 4.15 Work splitting on three fires: more training helps, rebalancing the curriculum does not
+
+A diagnostic showed the oracle (99% contained) doubles up on one fire *more* than the learners, so piling on is not the failure (a planned per-extinguisher suppression credit was dropped). Study (`--study work-splitting`, 300k steps; the control is retrained at 300k): `memory_critic` with the curriculum scaled (75k per stage) vs `rebalanced` (half the budget on three fires, including three fires at random tiles). **Old-fire result:** rebalancing did not help (−9 to 0 points); the extra budget did (+7 to +17 on multi-fire scenarios; three fires 50% → 67%; still rising at 300k). Attended fires barely moved (32-38%) while containment ranged from 28% to 67% across the memory-report setups. All later studies use 300k steps.
+
+### 4.16 Scout search: scouts sat still and hugged walls
+
+Setup for 4.16-4.17: houses become rectangles (2x2, 2x3, 1x2; a house is lost when any of its tiles burns), 300k steps, `memory_critic`, old fire. The control contains fewer three-fire episodes than 4.15's (52% vs 67%). Not a reporting bug: burning house tiles are remembered and reported at least as often as forest tiles. Not a harder map either: cross-evaluated, the 1x1-trained control contains 64% on rectangles. Training with rectangles made the policy worse; a likely cause (untested) is the house-loss penalty firing more often.
+
+**Diagnostic.** Scouts chose STILL on 15% of their steps (one 200k seed: 66%) while stale ground and unknown fires remained, and stood at the map edge 32% of the time (random walk 18-20%). Only 17-51% of those STILL steps had a (masked) wall move as top choice, so the wall mask was not the cause. Their stale map was correct (exact match on 49k checks; now `tests/test_scouts.py`): the information was there, the incentive to use it was not.
+
+Arms (`--study scout-search`): no STILL (`scouts_always_move`), exploration reward 0.1 or 0.3 (default 0.02), scout coverage shaping, and no STILL plus exploration 0.1 / 0.2 / 0.3. **Old-fire result:** no STILL alone moved the idling to pacing along the wall; the exploration reward made scouts search. With both (exploration 0.3, no STILL; `SCOUT_BASE`, the chosen fix) scouts never idled, spent random-walk levels of time at the wall (23%), and re-scanned close to a scripted greedy scout (67 stale cells vs 62). Team gains were modest (+7 points on two fires, 5/0 seeds; +12 on three, 4/1) and barely separated the variants. A "stale compass" input did not help and was removed before committing. **Final check: 4.18 and 4.20**: the fix still changes scout behaviour, but not team results.
+
+### 4.17 House protection (old fire)
+
+Each fire cluster (outdated: each reported fire tile since 4.20 "Clusters removed") gets a threat value, 1 / (1 + Chebyshev distance to the nearest house tile). Arms (`--study house-protection`): `threat_reports` (the threat is in the reports), and on the scout fix: `scouts`, `scouts_threat`, `scouts_penalty` / `scouts_threat_penalty` (house loss penalty 50 instead of 20). A threat-weighted coverage reward (`threat_targets`) did nothing and was removed (reproducible from 50d7ad3). **Old-fire result:** houses saved (of 3) on three fires: control 2.09, `threat_reports` 2.27 (+0.18 ± 0.16, the only significant gain, 5/0 seeds), `scouts_threat` 2.34, oracle 2.91, random 0.10. A larger loss penalty alone made two of five seeds collapse. **Final check: 4.18-4.19**: no house-aware option helps under realistic fire.
+
+### 4.18 Realistic fire: the old fire was unfair; under a calibrated fire the plain control is best
+
+Two parts: calibrate the fire without training (`studies/fire_dynamics.py`), then retrain on the chosen setting (`--study realistic-fire`).
+
+**The old rules.** A healthy tile ignites with probability 1 − (1 − α)^n, where n is its number of burning neighbours. A burning tile burns out with probability 1 − β per step. With β = 0.99, a tile burns for about 100 steps (longer than the 150-step episode), so fires hardly ever burn out. Extinguished tiles become healthy and were protected for only 3 steps (`reignition_cooldown`), so they re-ignited right behind the extinguishers. The model in the table below re-lit 102 extinguished tiles per three-fire episode (spread 0.08). Random movement saved almost no houses (0.13 of 3) and contained 0% of multi-fire episodes.
+
+**Calibration** (`studies/fire_dynamics.py`). Random movement, the oracle, and one trained model (`scouts_explore_move_high` seed 7, trained on the old rules, not retrained) play 30 episodes per scenario on a grid of β ∈ {0.99, 0.95, 0.90} and cooldown ∈ {3, 15, 1000}; 1000 means extinguished ground never re-ignites. Contained (houses saved of 3; model re-ignitions per episode) on three fires:
+
+| β | cooldown | random, 0.06 | random, 0.08 | oracle, 0.08 | model, 0.06 | model, 0.08 | model re-ignitions, 0.08 |
+|---|---|---|---|---|---|---|---|
+| 0.99 (old) | 3 (old) | 0% (0.13) | 0% (0.13) | 97% (2.63) | 87% (2.70) | 47% (1.60) | 102 |
+| 0.99 | 15 | 0% (0.23) | 0% (0.03) | 97% (2.73) | 83% (2.57) | 50% (1.60) | 82 |
+| 0.99 | 1000 | 0% (0.43) | 0% (0.23) | 100% (2.73) | 83% (2.67) | 57% (2.27) | 0 |
+| 0.95 | 3 | 7% (0.93) | 0% (0.43) | 100% (2.90) | 93% (2.80) | 80% (2.37) | 3.8 |
+| **0.95** | **15** | **13% (1.20)** | **7% (0.63)** | **100% (2.90)** | **93% (2.77)** | **80% (2.53)** | **2.2** |
+| 0.95 | 1000 | 27% (1.43) | 7% (0.73) | 100% (2.90) | 93% (2.77) | 80% (2.50) | 0 |
+| 0.90 | 15 | 100% (2.80) | 90% (2.03) | 100% (2.93) | 100% (2.93) | 100% (2.83) | 0.0 |
+
+- **The burn-out rate sets the difficulty.** At β 0.90 random movement contains almost everything, so the task no longer needs a team. At 0.99 it contains nothing.
+- **The cooldown mostly affects re-ignition,** and with it houses saved under the old β: with permanent protection, the model saves 2.27 houses on three fires at 0.08 instead of 1.60.
+- **Chosen: β 0.95 with a 15-step cooldown** (`REALISTIC_FIRE` in the registry). A tile burns for about 20 steps, and extinguished ground stays protected for 15, like wetted fuel. Under these rules the task is neither trivial (random movement contains 7-43%) nor impossible (oracle 100%), and re-ignitions fall from about 100 to about 2 per episode.
+- 30 episodes and one model per cell. This calibrates the environment; it does not compare methods.
+
+**Retraining** (`--study realistic-fire`): β 0.95 and a 15-step cooldown, rectangular houses, 300k steps, seeds 7-11. All arms are retrained: the control `memory_critic` (no scout fix), plus `scouts`, `scouts_threat`, `scouts_penalty` and `scouts_threat_penalty` as in 4.17.
+
+Contained (mean ± sd over seeds) and houses saved (mean):
+
+| arm | 2 fires, 0.05 | 3 fires, 0.06 | 3 fires, 0.08 (unseen) | 3 fires, random tiles | houses, 3 fires 0.06 | houses, 3 fires 0.08 |
+|---|---|---|---|---|---|---|
+| `memory_critic` | 98 ± 1% | 92 ± 4% | 70 ± 5% | 90 ± 2% | 2.61 | 2.10 |
+| `scouts` | 96 ± 7% | 85 ± 11% | 60 ± 19% | 85 ± 8% | 2.58 | 1.93 |
+| `scouts_threat` | 97 ± 4% | 87 ± 10% | 65 ± 7% | 87 ± 5% | 2.54 | 2.00 |
+| `scouts_penalty` | 97 ± 2% | 88 ± 6% | 65 ± 8% | 84 ± 3% | 2.57 | 2.07 |
+| `scouts_threat_penalty` | 90 ± 9% | 73 ± 9% | 46 ± 7% | 75 ± 9% | 2.43 | 1.80 |
+| random movement | 40% | 16% | 3% | 21% | 1.12 | 0.45 |
+| oracle | 100% | 100% | 100% | 100% | 2.94 | 2.81 |
+
+| comparison (contained, points) | 2 fires, 0.05 | 3 fires, 0.06 | 3 fires, 0.08 | 3 fires, random tiles |
+|---|---|---|---|---|
+| `scouts` − `memory_critic` | −2 ± 9 (2/3) | −7 ± 16 (1/4) | −10 ± 33 (1/4) | −5 ± 13 (2/3) |
+| `scouts_threat` − `scouts` | +1 ± 13 (2/2) | +3 ± 21 (3/2) | +5 ± 25 (3/2) | +2 ± 16 (3/2) |
+| `scouts_penalty` − `scouts` | +1 ± 12 (1/3) | +4 ± 12 (2/3) | +5 ± 22 (4/1) | −1 ± 14 (2/3) |
+| `scouts_threat_penalty` − `scouts` | −6 ± 18 (1/4) | −12 ± 27 (1/4) | −14 ± 35 (1/4) | −10 ± 21 (1/4) |
+
+- **The task is much easier for the learners than under the old dynamics,** on the same scenarios: the control contains 92% of three-fire episodes (52% in 4.17) and 90% at random tiles. The remaining gap to the oracle is on unseen spread (70% vs 100% on three fires at 0.08).
+- **None of the 4.16-4.17 options improves on the plain control.** No difference is significant. The scout fix is lower on 4 of 5 seeds on three fires, and threat reports or the larger penalty on top of it are within noise. Threat reports with the larger penalty are lower on 4 of 5 seeds on every multi-fire scenario (houses −0.09 to −0.28).
+- **Meaning:** the old-dynamics gains came from a fire that never burned out and re-lit behind the extinguishers. There, finding every burning tile and guarding houses was decisive. With fires that burn out and stay out, the extra scout reward and the house-aware inputs are not needed, and adding both of the house-aware options costs containment. Not tested: whether the control's scouts still idle under the new dynamics (the 4.16 diagnostic was not run on these models).
+- Division of labour (`studies/behaviour.py`): attended fires on three fires stay at 22-31% for every arm (oracle 36-48%).
+
+### 4.19 House clearance: houses placed away from where fires start (the final environment)
+
+**Why houses were lost.** Under realistic fire (4.18 control), houses are lost mostly when a fire *starts* next to them: on three fires (0.06), 17% of houses with a fire starting within one tile are lost, 11% at 2-3 tiles; at random tiles, 32% within one tile against 5% at four or more (`studies/behaviour.py`). The oracle saves almost all of them (0-8% lost), so they are savable, but a fire starting beside a house gives the team about 20 steps. The fixed layout placed all three houses within three tiles of an ignition tile, one of them a single tile away. The houses were not too close to each other: the rectangles grow from the same spread-out anchor tiles as the old 1x1 houses.
+
+**Fix.** Environment option `building_clearance` c: every house tile at least c tiles (Chebyshev) from where fires start (fixed ignition tiles; random-stage fires are drawn away from houses), and at least c tiles between houses. The default 1 reproduces every earlier layout exactly; c = 3 is used (at c = 4 houses would almost never burn, and protecting them would stop mattering). This is the final environment, `FINAL_ENV` in `studies/meta_map.py`: realistic fire, rectangular houses, clearance 3.
+
+**Study** (`--study house-clearance`, 300k steps, seeds 7-11): `memory_critic` (control), `threat_reports`, `scouts_threat` (scout fix + threat reports).
+
+| arm | contained, 3 fires 0.06 | 3 fires 0.08 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 | 3 fires 0.08 | random tiles |
+|---|---|---|---|---|---|---|
+| control without clearance (4.18) | 92% | 70% | 90% | 2.61 | 2.10 | 2.69 |
+| **`memory_critic`** | **91 ± 4%** | **72 ± 8%** | **90 ± 3%** | **2.72 ± 0.04** | **2.24 ± 0.16** | **2.79 ± 0.02** |
+| `threat_reports` | 88 ± 6% | 63 ± 13% | 86 ± 7% | 2.68 | 2.07 | 2.73 |
+| `scouts_threat` | 86 ± 7% | 64 ± 12% | 89 ± 5% | 2.64 | 2.14 | 2.73 |
+| random movement | 15% | 6% | 25% | 1.41 | 0.54 | 2.01 |
+| oracle | 100% | 100% | 100% | 2.98 | 2.93 | 2.97 |
+
+- **Clearance saves about 0.1 more houses** on every three-fire scenario with unchanged containment and very stable training (sd 0.02-0.16 houses). It raises the oracle about as much, so the remaining gap (0.18-0.69 houses, largest at unseen spread) is a skill gap.
+- **The house-aware options still do not help.** No difference is significant; threat reports contain slightly less on three fires (−3 ± 3, lower on all 5 seeds).
+- The scout fix still changes how scouts behave (idle 16% → 4%, at the wall 23% → 12%, stale cells 107 → 60, burning cells missed 35% → 29%) without improving the team's results.
+
+### 4.20 The core comparison on the final environment
+
+The 4.10-4.11 arms retrained on `FINAL_ENV` at 300k steps (`--study core-realistic`, seeds 7-11): `nearest`, `memory` (MAPPO, concatenated-observation critic), `memory_critic` (global-state critic; the runs are 4.19's control), `ippo_nearest`, `ippo_memory`. These 300k runs, and the 450k runs below, used cluster reports (outdated; see "Clusters removed" below); the runs at 350k use tile reports.
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 | 3 fires 0.08 |
+|---|---|---|---|---|---|---|---|
+| random movement | 46% | 15% | 6% | 26% | 25% | 1.41 | 0.54 |
+| `ippo_nearest` | 68 ± 10% | 42 ± 19% | 22 ± 8% | 52 ± 9% | 47 ± 12% | 2.03 | 1.26 |
+| `nearest` | 64 ± 10% | 41 ± 14% | 20 ± 10% | 51 ± 7% | 54 ± 13% | 1.93 | 1.15 |
+| `ippo_memory` | 76 ± 9% | 53 ± 14% | 29 ± 15% | 52 ± 16% | 59 ± 13% | 2.24 | 1.47 |
+| `memory` | 84 ± 4% | 61 ± 5% | 34 ± 9% | 62 ± 6% | 69 ± 7% | 2.32 | 1.58 |
+| **`memory_critic`** | **96 ± 2%** | **91 ± 4%** | **72 ± 8%** | **85 ± 5%** | **90 ± 3%** | **2.72** | **2.24** |
+| oracle | 100% | 100% | 100% | 100% | 100% | 2.98 | 2.93 |
+
+Paired differences in containment (points; 95% CI over seeds; seeds better/worse; * = CI excludes 0):
+
+| comparison | 2 fires, 0.05 | 3 fires, 0.06 | 3 fires, 0.08 | random tile, 0.10 | 3 fires, random tiles |
+|---|---|---|---|---|---|
+| `memory_critic` − `nearest` | +32 ± 14* (5/0) | +50 ± 20* (5/0) | +52 ± 17* (5/0) | +34 ± 10* (5/0) | +36 ± 15* (5/0) |
+| `memory` − `nearest` | +20 ± 18* (5/0) | +19 ± 22 (5/0) | +14 ± 17 (4/1) | +12 ± 9* (5/0) | +15 ± 26 (3/2) |
+| `memory_critic` − `memory` | +12 ± 7* (5/0) | +31 ± 2* (5/0) | +38 ± 19* (5/0) | +22 ± 5* (5/0) | +21 ± 12* (5/0) |
+| `nearest` − `ippo_nearest` | −4 ± 12 (1/3) | −1 ± 21 (2/3) | −2 ± 13 (3/2) | −1 ± 14 (2/3) | +7 ± 8 (4/1) |
+| `ippo_memory` − `ippo_nearest` | +8 ± 7* (5/0) | +10 ± 12 (5/0) | +8 ± 11 (4/0) | +0 ± 20 (3/2) | +12 ± 8* (5/0) |
+| `memory_critic` − `ippo_memory` | +20 ± 11* (5/0) | +39 ± 18* (5/0) | +43 ± 21* (5/0) | +33 ± 22* (5/0) | +31 ± 15* (5/0) |
+
+How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds):
+
+| arm | scouts idle | scouts at the wall | stale cells | burning cells not in memory | fires attended | extinguisher back-and-forth | houses lost, fire started 2-3 tiles away |
+|---|---|---|---|---|---|---|---|
+| random movement | 21% | 17% | 128 | 47% | 12% | 16% | 64% |
+| `ippo_nearest` | 36% | 66% | 170 | 61% | 16% | 27% | 38% |
+| `nearest` | 52% | 42% | 157 | 51% | 16% | 33% | 43% |
+| `ippo_memory` | 45% | 59% | 161 | 54% | 20% | 37% | 28% |
+| `memory` | 39% | 58% | 161 | 55% | 23% | 26% | 32% |
+| **`memory_critic`** | **16%** | **23%** | **107** | **35%** | **32%** | **15%** | **14%** |
+| `memory_critic` + scout fix (4.19 `scouts_threat`) | 4% | 12% | 60 | 29% | 30% | 19% | 16% |
+| greedy scout (oracle extinguishers) | 42% | 3% | 79 | 20% | 42% | 1% | 2% |
+| oracle (scouts stay put) | 100% | 23% | 163 | 40% | 45% | 1% | 1% |
+
+- **The main claim holds, and more strongly than on the old fire.** `memory_critic` beats one-tile reports on every scenario and every seed: +5 to +52 points of containment, +0.3 to +1.1 houses on the multi-fire scenarios. On three fires it contains 91% (one-tile reports 41%, old fire 50% vs 19%).
+- **The global-state critic is now the larger part of the gain**: +12 to +38 points over memory reports with the concatenated-observation critic, significant on seven of eight scenarios (all but one fire, where both are near 100%; old fire: +5 to +12, significant on two of seven). Memory reports alone add +3 to +20 over one-tile reports (+14 to +20 on multi-fire scenarios; significant on four of eight).
+- **IPPO vs MAPPO**: with one-tile reports they tie, as in 4.9 and 4.11. Unlike on the old fire, IPPO with memory reports no longer collapses; it gains 0 to +12 over IPPO with one-tile reports (significant on two of eight) and stays well below `memory_critic` (+20 to +43, every seed). The large gain needs centralized training on a real global state.
+- **Behaviour explains the ranking.** Only with the global critic do scouts keep moving and away from walls (16% idle, 23% at the wall; other arms 36-52% and 42-66%), keep the map fresh (107 stale cells vs 157-170), and miss less fire (35% vs 51-61%); its extinguishers work twice as many fires at once as with one-tile reports (attended 32% vs 16%; oracle 45%) and no longer jitter (back-and-forth 15%, random level; other arms 26-37%). On the old fire attendance barely moved between setups (4.15); here it tracks containment. The stuck-at-walls problem of 4.16 is therefore largely solved by the critic, not by the scout fix, which further improves the scouts' search without improving the team.
+- **Remaining gaps:** unseen spread (three fires at 0.08: 72% vs the oracle's 100%) and division of labour (attended 32% vs 45%). The meta-map's remembered fires are not forgotten when they go stale: 5-9% of reports point at fire that has already burnt out, a measured limitation that was not changed (it would require retraining every final-environment run).
+
+**Clusters removed (ablation, then a check at 350k).** Up to commit 199bd7d the meta-map grouped known fire into clusters: scouts reported up to 3 clusters `[has, x, y, size]`, largest first; the clusters, weighted by size, were the coverage targets; and the true fire clusters were part of the critic's global state. Clustering added code and a design choice (the cluster radius) that had never been tested on its own, so it was ablated. `memory_tiles` (`--study core-realistic`, 300k, seeds 7-11) is `memory_critic` with the 3 remembered fire tiles nearest a scout as reports (ties broken by position) and every known fire tile as a coverage target; the critic was unchanged.
+
+- **Clusters added nothing.** `memory_critic` − `memory_tiles`: −2 to +5 points, none significant, seeds split on every multi-fire scenario (three fires +2 ± 14, 3/2; three fires at unseen spread +5 ± 26, 2/3; houses saved 2.72 vs 2.70). Tile reports alone keep the whole gain over one-tile reports: `memory_tiles` − `nearest` +5 to +48 points, significant on all eight scenarios, 5/0 seeds. Behaviour (three fires, 0.06): with tile reports, scouts idle more (31% vs 16%) and the map is slightly staler (113 vs 107 stale cells), but the extinguishers attend as many fires (34% vs 32%).
+- **Compute was not the reason.** Clustering cost about 0.1-0.3 ms of a 6 ms environment step (1-2 minutes of an hour-long run). It was removed because a part of the method with no measured effect should not be in it; tile reports are also closer to the one-tile reports the IPPO and `nearest` baselines use.
+- **What changed** (`clustering.py` → `reports.py`, variant `"meta_map"`): reports are `[has, x, y]` of the remembered fire tiles nearest a scout; coverage targets are all known fire tiles; the critic's global state holds positions, building states, the reports, the share of trees burning and the time, with no clusters. The behaviour measures now define a fire as a connected (8-neighbour) burning region instead of a cluster, so attended / doubled-up numbers measured before the removal (4.14-4.15 and the 300k and 450k tables in this section) use the old definition and are not directly comparable with later ones. `make_env(variant="clusters")` raises an error that points to commit 199bd7d, where the cluster checkpoints still load.
+- **Check after the removal** (`--study no-clusters`: `memory_critic` on the new code, 350k steps, the same seeds and test episodes as the clustered runs):
+
+| run | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 |
+|---|---|---|---|---|---|---|
+| `memory_critic`, clusters, 300k | 96 ± 2% | 91 ± 4% | 72 ± 8% | 85 ± 5% | 90 ± 3% | 2.72 |
+| `memory_tiles`, 300k | 98 ± 2% | 89 ± 8% | 67 ± 14% | 86 ± 5% | 91 ± 8% | 2.70 |
+| `memory_critic`, clusters, 450k | 97 ± 1% | 86 ± 6% | 65 ± 15% | 83 ± 8% | 88 ± 4% | 2.65 |
+| **`memory_critic`, tiles (no clusters), 350k** | **98 ± 2%** | **91 ± 5%** | **65 ± 8%** | **84 ± 8%** | **89 ± 4%** | **2.73** |
+
+  Against the clustered 300k runs every difference is within noise (three fires −1, three fires at unseen spread −7 with a 95% CI of −21 to +8, seeds split); against the clustered 450k runs the tile version is better on three fires (+4 ± 3, 5/0) and tied elsewhere. Removing clustering cost nothing measurable, and later runs (from `qmix-scouts` on) use tile reports. Training took about 1 h per 350k run.
+
+**QMIX on the final environment.** QMIX (`qmix.py`, from the team's `qmix-integration` branch) learns one Q-network per agent and mixes their values monotonically into a team value; here its mixer is conditioned on the same global state as `memory_critic`'s critic, the agents get memory reports, and it learns from the shared task reward only (`--study core-realistic`, 300k steps, seeds 7-11). The first implementation (`qmix_clear`) used feed-forward agent networks and started a new replay buffer at every curriculum scenario change, which with curriculum replay skipped about half of all updates (37k of a possible 75k per run). Two changes helped, and are now the defaults: keeping the buffer (`keep_buffer`; `qmix_ff`) and recurrent (GRU) agent networks trained on whole episodes, as in the original QMIX (`recurrent`; `qmix`, 4 episodes per update, about 1.3 h per run).
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 |
+|---|---|---|---|---|---|---|
+| `qmix_clear` (first implementation) | 73 ± 5% | 48 ± 5% | 26 ± 7% | 51 ± 6% | 54 ± 6% | 2.29 |
+| `qmix_ff` (buffer kept) | 78 ± 5% | 61 ± 6% | 37 ± 7% | 62 ± 3% | 62 ± 7% | 2.46 |
+| **`qmix`** (buffer kept, recurrent) | **86 ± 10%** | **71 ± 10%** | **49 ± 11%** | **70 ± 8%** | **72 ± 3%** | **2.59** |
+| `ippo_memory` | 76 ± 9% | 53 ± 14% | 29 ± 15% | 52 ± 16% | 59 ± 13% | 2.24 |
+| `memory` (MAPPO, concatenated-observation critic) | 84 ± 4% | 61 ± 5% | 34 ± 9% | 62 ± 6% | 69 ± 7% | 2.32 |
+| `memory_critic` | 96 ± 2% | 91 ± 4% | 72 ± 8% | 85 ± 5% | 90 ± 3% | 2.72 |
+
+- **Keeping the buffer helps**: `qmix_ff` − `qmix_clear` +13 ± 12 points on three fires (5/0 seeds), +5 to +13 elsewhere.
+- **Recurrent networks help further**: `qmix` − `qmix_ff` +8 to +12 points (4 of 5 seeds on every scenario; significant on three fires at random tiles, +10 ± 9, 5/0). Training-time evaluations were still rising at 300k (three fires 73% → 78% over the last stage), with only 5k updates (one per episode).
+- **QMIX is then the best setup without MAPPO's global-state critic**: +10 to +19 points over IPPO with memory reports and +1 to +15 over MAPPO with memory reports (4 of 5 seeds on three fires; not significant), and it saves significantly more houses than both on the three-fire scenarios (+0.35 to +0.61 over IPPO). It stays below `memory_critic` on every seed (+10 to +23 points, significant on four of five scenarios), though the difference in houses saved is not significant (2.59 vs 2.72 on three fires).
+- **Behaviour** (three fires, 0.06): recurrence does not make the scouts search better (stale cells 171, burning cells not in memory 59%; `qmix_ff` 161, 54%; `memory_critic` 107, 35%); its extinguishers attend slightly more fires (21% vs 18%; `memory_critic` 32%). The gain plausibly comes from the extinguishers acting on what they saw earlier in the episode, under partial observability.
+- **What did not help** (5 seeds each; code and runs archived in `nibi/archive/qmix-variants*/`):
+  - on `qmix_clear`: a 20k replay buffer (−17 points on three fires), exploration decaying over 150k steps instead of 10k (−39), target sync every 200 updates instead of 50 (−12);
+  - shaping in the team reward: all terms (−13), only the extinguishers' coverage term (−14), or all terms at 0.1x on `qmix_ff` (−16, 0/5 seeds);
+  - on `qmix_ff`: n-step returns (n = 5: −29, n = 10: −43, 0/5 seeds), plausibly because returns over several exploratory steps from replay are biased toward old behaviour; double-Q targets (+2, no effect).
+
+**Longer training (450k; `--study qmix-longer`, cluster reports).** Since recurrent QMIX was still improving at 300k, `qmix` and `memory_critic` were retrained at 450k (112.5k steps per stage, seeds 7-11; about 1.9 h per QMIX run and 1.4 h per MAPPO run).
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 |
+|---|---|---|---|---|---|---|
+| `qmix`, 300k | 86 ± 10% | 71 ± 10% | 49 ± 11% | 70 ± 8% | 72 ± 3% | 2.59 |
+| `qmix`, 450k | 86 ± 9% | 74 ± 9% | 61 ± 7% | 76 ± 2% | 78 ± 8% | 2.51 |
+| `memory_critic`, 300k | 96 ± 2% | 91 ± 4% | 72 ± 8% | 85 ± 5% | 90 ± 3% | 2.72 |
+| `memory_critic`, 450k | 97 ± 1% | 86 ± 6% | 65 ± 15% | 83 ± 8% | 88 ± 4% | 2.65 |
+
+- **The extra budget helps QMIX a little and MAPPO not at all.** QMIX gains on the unseen and random-tile scenarios (+6 to +12) but little on the trained three-fire scenario (71% → 74%); `memory_critic` at 450k is no better than at 300k (three fires 86% vs 91%), so MAPPO is saturated by 300k on this task.
+- **The ranking is unchanged.** `memory_critic` − `qmix` at 450k: +4 to +13 points, ahead on 3-5 of 5 seeds everywhere, significant on one fire (+4 ± 2, 5/0) and one fire at a random tile (+8 ± 6, 5/0); three fires +13 ± 19 (4/1, not significant).
+- **Behaviour** (three fires, 0.06): QMIX's scouts search much worse (idle 37% vs 23%, at a wall 44% vs 18%, 164 vs 101 stale cells, 59% vs 38% of burning cells missing from memory) and its extinguishers attend fewer fires (22% vs 29%, cluster definition). Longer training does not fix QMIX's scouts; this motivated the scout fixes below.
+
+**Helping QMIX's scouts (did not work).** QMIX's scouts search worse than `memory_critic`'s (above: 171 vs 107 stale cells). The cause is not the mixer ignoring them: QMIX learns from the task reward only, so its scouts never receive the search rewards PPO's scouts get (exploring stale cells, spotting fire), and the earlier shaping attempts put the extinguishers' coverage term into the same team reward, where it swamped the scout terms. Two targeted fixes were tried (`--study qmix-scouts`, 350k steps, seeds 7-11, on the current code where the meta-map reports fire tiles rather than clusters): `qmix_scout_reward` adds only the scouts' search terms (exploration 0.02 per stale cell seen, 0.5 per fire spotted) to the team reward, and `qmix_scouts_move` removes STILL from the scouts' actions (the PPO scout fix of 4.16). The control `qmix` is the plain recurrent QMIX at the same budget.
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 | scouts idle | scouts at a wall | stale cells | burning cells not in memory | fires attended |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **`qmix`** (control) | **93 ± 5%** | **83 ± 4%** | **62 ± 10%** | **79 ± 6%** | **2.67** | 29% | 21% | 143 | 53% | 35% |
+| `qmix_scout_reward` | 90 ± 5% | 70 ± 9% | 42 ± 9% | 70 ± 9% | 2.51 | 35% | 9% | 131 | 47% | 33% |
+| `qmix_scouts_move` | 87 ± 8% | 70 ± 13% | 54 ± 15% | 75 ± 12% | 2.53 | 7% | 38% | 150 | 51% | 31% |
+| `memory_critic` (same code and budget, `--study no-clusters`) | 98 ± 2% | 91 ± 5% | 65 ± 8% | 89 ± 4% | 2.73 | 25% | 27% | 110 | 39% | 47% |
+
+Behaviour columns: three fires, 0.06.
+
+- **Both fixes make the team worse.** `qmix_scout_reward` − `qmix`: −13 ± 14 points on three fires (0/4 seeds better, one tie), −20 ± 17 on three fires at unseen spread (0/5, significant), −3 to −17 elsewhere. `qmix_scouts_move` − `qmix`: −13 ± 16 on three fires (0/5), −4 to −9 elsewhere (not significant). Both lose about 0.15 houses per three-fire episode.
+- **The scout reward changes the scouts, but too little to help and at the extinguishers' expense.** Its scouts leave the walls (9% vs 21%) and keep the map somewhat fresher (131 vs 143 stale cells, 47% vs 53% of burning cells missing), still far from `memory_critic` (110, 39%). Meanwhile the team contains less. QMIX has a single team reward, so the scouts' search terms enter every agent's value target, extinguishers included. That plausibly adds noise to the extinguishers' learning signal and outweighs the slightly better map. MAPPO avoids this because scouts and extinguishers have separate critics and rewards.
+- **Forcing scouts to move does not make them search.** Idling drops from 29% to 7%, but the scouts spend more time at walls (38%) and the map is no fresher (150 stale cells). Without a search incentive, moving is not searching: the same finding as 4.16, where removing STILL helped only together with an exploration reward.
+- **Plain QMIX stays the QMIX configuration.** At 350k it is closer to `memory_critic` than at 300k (three fires 83% vs 91%; `memory_critic` − `qmix` +8 ± 11, 4/1 seeds, not significant), but behind on every scenario and significantly so on three fires at random tiles (+10 ± 10, 5/0). Its scouts' weaker search remains a limitation of learning from one team reward. Runs in `outputs/runs/350k/qmix-scouts/`; both arms stay in the study registry.
+
+A caution about the training-time evaluations (20 episodes): at 262.5k steps one `qmix_scout_reward` seed contained 20% of three-fire episodes and looked collapsed, yet at 350k it was that arm's best seed (81% over 100 episodes). Conclusions rest on the 100-episode re-evaluation only.
+
 ## 5. Open work
 
-- **Division of labour between extinguishers (2.17).** Measure it where it matters (two separate reports at once), then try a stronger per-agent signal (larger coverage weight under `agent_coverage`, or reporting fire clusters so "this patch needs two" is explicit; ties into the meta-map).
-- **Third seed** for the mask and coordination arms before final claims; combine with recurrent actors (4.7).
+Done since the first version of this list: the meta-map and global-state critic (task 6; 4.10-4.13), IPPO vs MAPPO with 5 seeds and 100-episode evaluations (4.11, 4.20), division of labour measured on the true fire (4.14-4.15), scout search, house protection, realistic fire, fair house placement (4.16-4.19), the core comparison on the final environment (4.20), and the AI tool disclosure (`AI_USAGE.md`).
 
-- **Meta-map / global critic state (task 6).** Fire clusters (centre and size) as coverage targets and as the MAPPO critic input. Hook points: `env.coverage_targets()` and `MAPPO.critic_input`.
-- **Learned messages** (proposal's main experiment) and the message-shuffle test.
-- **IPPO vs MAPPO (4.9): done on 2 seeds, roughly tied.** Needs at least 3-5 seeds and 100-episode evaluations before claiming a difference; a meta-map critic input is the change most likely to separate them.
-- **Partially observing greedy baseline** (the proposal's "greedy policy"), distinct from the oracle.
-- **Threshold-based curriculum promotion** (alternative to 2.12).
-- **Parameter sharing within a role** (the proposal's "one network per role"); currently one network per agent.
-- **Building loss at ignition** (open question in 2.3).
-- **AI tool disclosure.** Done: `AI_USAGE.md` now cites both OpenAI Codex and Anthropic Claude (Claude Code). Keep it current if other tools are used, and cite it in the report as the course requires.
+- **QMIX** (4.20): done. Longer training (450k) and two scout fixes (350k) did not close the gap to `memory_critic`; QMIX's scouts still search worse, a limitation of learning from one team reward.
+- **Unseen spread** is the largest remaining gap on the final environment (three fires at 0.08: 72% vs the oracle's 100%), then division of labour (attended 32% vs 45%).
+- **Stale remembered fire** (4.20): forgetting remembered fire once its cell goes stale would remove the 5-9% of reports that point at burnt-out fire; it changes the environment, so every final-environment run would need retraining.
+- **One shared network per role** (with an agent-id input: three times the experience per update for the extinguisher policy; the proposal's "one network per role").
+- **Learned messages** (the proposal's main experiment) and the message-shuffle test.
+- **More seeds for 4.7-4.9** (2 seeds each, 20-episode evaluations): their smaller differences are not established.
+- **Smaller items:** a partially observing greedy baseline (the proposal's "greedy policy", distinct from the oracle); threshold-based curriculum promotion (2.12); spawn tiles kept away from ignition tiles (in 20-49% of evaluation episodes an extinguisher starts within 2 tiles of a fire, which flatters every arm's absolute numbers equally).
 
 ## 6. Reproducing the numbers
 
@@ -438,10 +665,28 @@ python -m fighting_fire_together train --algorithm mappo \
     --coverage-weight 0.1 --explore-weight 0.02 --spot-weight 0.5 --scout-coverage-weight 0.01 \
     --random-spawn --replay 0.3 --eval-episodes 20 --output outputs/runs/40k/mappo-run2
 
-# Jitter study (4.8): all eight runs plus diagnostics and summary, or a subset
-python scripts/run_jitter_study.py
-python scripts/run_jitter_study.py --study repro-check --arms coord_cw0.5 --seeds 7
-python scripts/diagnose_extinguishers.py outputs/runs/100k/mappo-run3
+# Jitter study (4.8): all eight runs plus summary, or a subset
+python -m fighting_fire_together.studies.jitter
+python -m fighting_fire_together.studies.jitter --study repro-check --arms coord_cw0.5 --seeds 7
+
+# Registry studies (4.10-4.20): one Slurm array task per arm and seed, then the summaries
+python -m fighting_fire_together.studies.meta_map --study core-realistic --arms nearest --seeds 7 --no-summary
+python -m fighting_fire_together.studies.meta_map --study core-realistic --seeds 7,8,9,10,11 --summarize
+#   studies: cluster-study, ippo-cluster-study (200k); work-splitting, scout-search, house-protection,
+#            realistic-fire, house-clearance, core-realistic (300k); no-clusters, qmix-scouts (350k);
+#            qmix-longer (450k). 4.12-4.14: git checkout 50d7ad3. Studies run with cluster reports (all
+#            but no-clusters and qmix-scouts) now train with tile reports; for the reported numbers
+#            (and to load their checkpoints): git checkout 199bd7d
+python -m fighting_fire_together.studies.reevaluation --run outputs/runs/300k/core-realistic/nearest_seed7
+python -m fighting_fire_together.studies.behaviour --run outputs/runs/300k/core-realistic/nearest_seed7
+python -m fighting_fire_together.studies.reevaluation --summarize 300k/core-realistic   # one study
+python -m fighting_fire_together.studies.behaviour --summarize cluster-study ippo-cluster-study   # several
+python -m fighting_fire_together.studies.videos
+
+# Fire-dynamics calibration (4.18): one setting per job, then the summary
+python -m fighting_fire_together.studies.fire_dynamics --beta 0.95 --cooldown 15 \
+    --model outputs/runs/300k/scout-search/scouts_explore_move_high_seed7
+python -m fighting_fire_together.studies.fire_dynamics --summarize
 
 # Table + training curves, references on the same seeds, videos
 python -m fighting_fire_together report outputs/runs/40k/mappo-run2
