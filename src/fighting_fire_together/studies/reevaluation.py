@@ -58,6 +58,15 @@ PAIRS = [
     ("qmix_target", "qmix_clear"),
     # QMIX scouts: their search rewards in the team reward; scouts that cannot stay put.
     ("qmix_scout_reward", "qmix"), ("qmix_scouts_move", "qmix"),
+    # Learned-message vocabulary; against hand-coded reports (no-clusters' memory_critic).
+    ("learned_16", "learned_5"), ("memory_critic", "learned_5"), ("memory_critic", "learned_16"),
+    # Communication: each message mode within an algorithm, and the algorithms within a mode.
+    *[pair for name in ("ippo", "mappo", "qmix") for pair in (
+        (f"{name}_hand", f"{name}_none"), (f"{name}_learned", f"{name}_none"),
+        (f"{name}_hand", f"{name}_learned"))],
+    *[pair for mode in ("none", "hand", "learned") for pair in (
+        (f"mappo_{mode}", f"ippo_{mode}"), (f"mappo_{mode}", f"qmix_{mode}"),
+        (f"qmix_{mode}", f"ippo_{mode}"))],
     # Work splitting (4.15).
     ("rebalanced", "memory_critic"),
     # Scout search (4.16): each scout fix against the control.

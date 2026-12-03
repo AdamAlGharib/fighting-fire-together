@@ -36,6 +36,11 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
     fire clusters in the critic's state), against the clustered runs at 300k and 450k
 - qmix-scouts: QMIX at 350k on the no-clusters setup: qmix (control), qmix_scout_reward (the
     scouts' search rewards in the team reward), qmix_scouts_move (scouts cannot stay put)
+- message-vocab: learned messages with 5 or 16 symbols per scout (MAPPO with the global critic,
+    350k), to pick the vocabulary of the communication study
+- communication: the final comparison, IPPO / MAPPO with the global critic / QMIX x no messages /
+    hand-coded (memory tile reports) / learned symbols (LEARNED_SYMBOLS), 350k; only the message
+    mode differs (shaping and critic state are the same in every mode, reports.py)
 
 An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
 of a study share one budget.
@@ -113,6 +118,13 @@ REALISTIC_FIRE = {"beta": 0.95, "reignition_cooldown": 15}
 # start and from each other. FINAL_SETUP adds the best method (memory reports, global critic).
 FINAL_ENV = {"building_shapes": HOUSES["building_shapes"], **REALISTIC_FIRE, "building_clearance": 3}
 FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
+# Message modes on FINAL_SETUP (reports.py). LEARNED_SYMBOLS: the vocabulary chosen by message-vocab.
+LEARNED_SYMBOLS = 5
+MESSAGES = {
+    "none": {"message_mode": "none", "communication_enabled": False},
+    "hand": {"message_mode": "hand-coded"},
+    "learned": {"message_mode": "learned", "symbol_count": LEARNED_SYMBOLS},
+}
 # QMIX settings tested against the first implementation (feed-forward; buffer 2000, exploration decays
 # over 10k steps, target sync every 50 updates). A 20k buffer needs about 6 GB at map size 21 (request 12 GB).
 QMIX_FF = {"recurrent": False, "batch_size": 32, "buffer_capacity": 2000}
@@ -223,6 +235,20 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
         "qmix": ("qmix", FINAL_SETUP, CURRICULUM_350K),
         "qmix_scout_reward": ("qmix", {**FINAL_SETUP, "qmix": {"scout_reward": True}}, CURRICULUM_350K),
         "qmix_scouts_move": ("qmix", {**FINAL_SETUP, "scouts_always_move": True}, CURRICULUM_350K),
+    },
+    "message-vocab": {
+        # Learned messages: Adam's 5 symbols per scout, or 16 (more room to say where a fire is).
+        # The hand-coded reference is no-clusters' memory_critic (same setup and budget).
+        **{f"learned_{n}": ("mappo_global", {**FINAL_SETUP, "message_mode": "learned",
+                                             "symbol_count": n}, CURRICULUM_350K)
+           for n in (5, 16)},
+    },
+    "communication": {
+        # The final comparison: 3 algorithms x 3 message modes on FINAL_SETUP. IPPO ignores the
+        # global state (its critics are local); MAPPO's critics and QMIX's mixer read it.
+        **{f"{name}_{mode}": (algorithm, {**FINAL_SETUP, **MESSAGES[mode]}, CURRICULUM_350K)
+           for name, algorithm in (("ippo", "ippo"), ("mappo", "mappo_global"), ("qmix", "qmix"))
+           for mode in MESSAGES},
     },
 }
 CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
