@@ -119,7 +119,7 @@ REALISTIC_FIRE = {"beta": 0.95, "reignition_cooldown": 15}
 FINAL_ENV = {"building_shapes": HOUSES["building_shapes"], **REALISTIC_FIRE, "building_clearance": 3}
 FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
 # Message modes on FINAL_SETUP (reports.py). LEARNED_SYMBOLS: the vocabulary chosen by message-vocab.
-LEARNED_SYMBOLS = 5
+LEARNED_SYMBOLS = 16
 MESSAGES = {
     "none": {"message_mode": "none", "communication_enabled": False},
     "hand": {"message_mode": "hand-coded"},
