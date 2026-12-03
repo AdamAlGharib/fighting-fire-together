@@ -50,9 +50,14 @@ PAIRS = [
     ("memory", "view"), ("view_critic", "view"), ("memory_critic", "memory"),
     ("memory_critic", "view_critic"), ("ippo_memory", "ippo_nearest"),
     ("memory_critic", "ippo_memory"), ("memory", "ippo_memory"), ("nearest", "ippo_nearest"),
-    # QMIX (4.20): against the PPO setups, and its tuning against the first implementation.
-    ("memory_critic", "qmix"), ("qmix", "ippo_memory"), ("qmix", "memory"), ("qmix", "qmix_clear"),
-    ("qmix_buffer", "qmix_clear"), ("qmix_epsilon", "qmix_clear"), ("qmix_target", "qmix_clear"),
+    # Clustering ablation (4.20): clusters vs remembered single tiles; those vs one-tile reports.
+    ("memory_critic", "memory_tiles"), ("memory_tiles", "nearest"),
+    # QMIX (4.20): against the PPO setups; recurrent vs feed-forward; the first implementation's tuning.
+    ("memory_critic", "qmix"), ("qmix", "ippo_memory"), ("qmix", "memory"), ("qmix", "qmix_ff"),
+    ("qmix_ff", "qmix_clear"), ("qmix_buffer", "qmix_clear"), ("qmix_epsilon", "qmix_clear"),
+    ("qmix_target", "qmix_clear"),
+    # QMIX scouts: their search rewards in the team reward; scouts that cannot stay put.
+    ("qmix_scout_reward", "qmix"), ("qmix_scouts_move", "qmix"),
     # Work splitting (4.15).
     ("rebalanced", "memory_critic"),
     # Scout search (4.16): each scout fix against the control.

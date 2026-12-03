@@ -17,7 +17,7 @@ from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
 from .policies import LearnedPolicy, QMIXPolicy
 from .ppo import PPOConfig, PPOLearner, encode_observations
-from .qmix import QMIXLearner, QMIXConfig, ReplayBuffer
+from .qmix import EpisodeBuffer, QMIXConfig, QMIXLearner, ReplayBuffer, make_learner
 
 PROTOCOL = "global_fire_coordinates_v1"
 ALGORITHMS = PPOLearner.registry
@@ -305,13 +305,13 @@ def train_qmix(
             if key != GLOBAL_STATE
         }
 
-        learner = QMIXLearner(
-            observation_sizes,
-            action_counts,
-            config=config,
-        )
+        learner = make_learner(observation_sizes, action_counts, config)
         policy = QMIXPolicy(learner)
-        buffer = ReplayBuffer(config.buffer_capacity)
+        new_buffer = (lambda: EpisodeBuffer(config.buffer_capacity)) if learner.recurrent else (
+            lambda: ReplayBuffer(config.buffer_capacity))
+        buffer = new_buffer()
+        hidden = learner.initial_hidden() if learner.recurrent else None
+        episode_steps = []  # Recurrent QMIX: the current episode, stored whole when it ends.
 
         episodes, updates, evaluations = [], [], []
         totals = EpisodeTotals()
@@ -336,7 +336,8 @@ def train_qmix(
             )
 
             # Choose valid movements and attach hand-coded scout messages.
-            moves = learner.select_actions(states, epsilon)
+            moves = (learner.select_actions(states, epsilon, hidden) if learner.recurrent
+                     else learner.select_actions(states, epsilon))
             action = env.joint_action(moves)
 
             observations, _, terminated, truncated, infos = env.step(action)
@@ -346,7 +347,14 @@ def train_qmix(
             # QMIX learns from the shared task reward only: folding the shaping terms into its one
             # team reward made it worse (report notes 4.20).
             reward = float(infos["0"]["task_reward"])
-            buffer.add(states, moves, reward, next_states, ended)
+            if config.scout_reward:
+                reward += (env.explore_weight * infos["0"]["explored_cells"]
+                           + env.spot_weight * infos["0"]["spotted_fires"])
+            if learner.recurrent:
+                episode_steps.append({"states": states, "actions": moves, "reward": reward,
+                                      "next_states": next_states, "done": ended})
+            else:
+                buffer.add(states, moves, reward, next_states, ended)
 
             totals.add(infos["0"])
             step += 1
@@ -355,7 +363,8 @@ def train_qmix(
 
             # Learn only after enough fresh experience has been collected.
             if (
-                steps_since_buffer_reset >= config.learning_starts
+                not learner.recurrent
+                and steps_since_buffer_reset >= config.learning_starts
                 and len(buffer) >= config.batch_size
                 and step % config.train_every == 0
             ):
@@ -372,6 +381,18 @@ def train_qmix(
 
                 if update_count % config.target_update_interval == 0:
                     learner.sync_targets()
+
+            # Recurrent QMIX: store the finished episode, then one update on sampled episodes.
+            if ended and learner.recurrent:
+                buffer.add(episode_steps)
+                episode_steps = []
+                if buffer.transitions >= config.learning_starts and len(buffer) >= config.batch_size:
+                    stats = learner.update_episodes(buffer.sample(config.batch_size))
+                    update_count += 1
+                    updates.append({"step": step, "scenario": scenario_label(*playing),
+                                    "epsilon": epsilon, **stats})
+                    if update_count % config.target_update_interval == 0:
+                        learner.sync_targets()
 
             if ended:
                 episodes.append(
@@ -400,7 +421,7 @@ def train_qmix(
 
                 # Unless keep_buffer, avoid mixing transitions from different fire dynamics.
                 if next_playing != playing and not config.keep_buffer:
-                    buffer = ReplayBuffer(config.buffer_capacity)
+                    buffer = new_buffer()
                     steps_since_buffer_reset = 0
 
                 playing = next_playing
@@ -409,6 +430,8 @@ def train_qmix(
 
                 observations, _ = env.reset()
                 states = encode_observations(env, observations)
+                if learner.recurrent:
+                    hidden = learner.initial_hidden()
 
             if step % 256 == 0 or step == total_steps:
                 report(
@@ -453,7 +476,7 @@ def train_qmix(
             "observation_sizes": observation_sizes,
             "action_counts": action_counts,
             "hidden_size": config.hidden_size,
-            "reward": "task_reward",
+            "reward": "task_reward" + (" + scout search" if config.scout_reward else ""),
             "replay": replay,
             "evaluation": {
                 "episodes": eval_episodes,
@@ -491,16 +514,14 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, d
     # they load only if those options were off.
     if saved["algorithm"] == "qmix":
         known = QMIXConfig.__dataclass_fields__  # Settings of removed options are ignored.
+        # Checkpoints saved before an option existed were trained without it.
+        legacy = {"keep_buffer": False, "recurrent": False}
         config = (
-            QMIXConfig(**{k: v for k, v in saved["qmix"].items() if k in known})
+            QMIXConfig(**{**legacy, **{k: v for k, v in saved["qmix"].items() if k in known}})
             if "qmix" in saved
-            else QMIXConfig(hidden_size=saved["hidden_size"])
+            else QMIXConfig(hidden_size=saved["hidden_size"], **legacy)
         )
-        learner = QMIXLearner(
-            saved["observation_sizes"],
-            saved["action_counts"],
-            config=config,
-        )
+        learner = make_learner(saved["observation_sizes"], saved["action_counts"], config)
 
         learner.load_state_dict(saved["learner"])
         learner.eval()

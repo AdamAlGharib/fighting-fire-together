@@ -48,7 +48,7 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `video.py` | `GifRecorder`: renders evaluation episodes to GIFs |
 | `report.py` | Markdown evaluation table and training-curve figure from `training.json` |
 | `paths.py` | Output layout: `outputs/runs/<budget>/<run>/` and matching `outputs/logs/` |
-| `clustering.py` | Environment variant `"clusters"` (the meta-map): scouts report fire clusters from their view or the team's shared memory (`report_source`), optionally with each cluster's closeness to a house (`threat_reports`); optional privileged global state for centralized critics |
+| `reports.py` | Environment variant `"meta_map"`: scouts report up to 3 fire tiles from their view or the team's shared memory (`report_source`), optionally with each tile's closeness to a house (`threat_reports`); optional privileged global state for centralized critics |
 | `mappo_global.py` | MAPPO whose critics read that global state (`mappo_global`) |
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
 | `studies/` | The experiments behind `docs/report_notes.md`, one module each (see [Studies](#studies)) |
@@ -67,7 +67,7 @@ The base wildfire environment is from [Tran Research Group gym-multigrid](https:
 
 ## Current scope and limitations
 
-The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (cluster reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
+The wrapper implements asymmetric local views, delayed messages, slower extinguisher movement, 3 x 3 suppression, building stakes, fire stages, a scouts' shared memory, and optional reward shaping while reusing upstream wildfire dynamics. IPPO, MAPPO, curriculum training, a fixed evaluation suite, and the meta-map (fire-tile reports from the scouts' shared memory) with a global-state critic are available; fully learned messages, a partially observing greedy baseline, and tank refill remain to be added. QMIX (`qmix.py`) learns from the unshaped task reward (see [QMIX](#qmix)). The environment is a research prototype, not a validated wildfire model.
 
 ## Spread rate and team size
 
@@ -145,9 +145,10 @@ python -m fighting_fire_together train --algorithm qmix \
     --replay 0.0 --output outputs/qmix_stage1
 ```
 
-This implementation uses separate feedforward networks per agent, experience
-replay, frozen target networks, and epsilon-greedy exploration. It does not
-implement the recurrent agent networks used in the original QMIX implementation.
+This implementation uses one recurrent (GRU) agent network per agent, trained on whole episodes
+(4 sampled episodes per update, one update per finished episode), with frozen target networks
+and epsilon-greedy exploration, as in the original QMIX. `QMIXConfig(recurrent=False)` selects
+feed-forward agent networks trained on single transitions (the first implementation).
 
 Training is done through the same CLI as the PPO algorithms with a few exceptions. Using `--algorithm qmix` performs the command with the qmix algorithm. 
 Note that:
@@ -193,7 +194,7 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 | `behaviour` | 4.14-4.20 | How the team behaved, on the same episodes for every role: scouts (idling, wall time, re-scanning, map freshness, memory accuracy), extinguishers (fires attended, doubling up, back-and-forth), houses (losses by distance from the starting fire); references: random, oracle, greedy scout |
 | `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
 
-The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory cluster reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
+The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
 
 ```bash
 python -m fighting_fire_together.studies.meta_map --study core-realistic --arms memory --seeds 7 --no-summary

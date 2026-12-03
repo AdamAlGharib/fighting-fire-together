@@ -8,7 +8,7 @@ What each controlled study tested, found, and means, for the report's ablation s
 
 | stage | question | old fire | final environment |
 |---|---|---|---|
-| 1. IPPO, MAPPO and QMIX (4.9, 4.11, 4.20) | Does centralized training help? | Not with a critic on concatenated observations: tied | Tied on one-tile reports; with a critic on the true global state, far ahead (+20 to +43 points over IPPO); QMIX ranks with the setups without that critic |
+| 1. IPPO, MAPPO and QMIX (4.9, 4.11, 4.20) | Does centralized training help? | Not with a critic on concatenated observations: tied | Tied on one-tile reports; with a critic on the true global state, far ahead (+20 to +43 points over IPPO); recurrent QMIX is the best setup without that critic |
 | 2. Making them learn (4.7-4.8) | Why did extinguishers jitter instead of fighting fire? | Half their training samples were noise; masking the steps they cannot move: 50% -> 98% on one fire | Back-and-forth at random-walk level (15%) with the final setup |
 | 3. Communication (4.10, 4.12-4.15) | Does a shared memory of fires (meta-map) plus a global critic help? | Yes: three fires 19% -> 50% | Yes, more: three fires 41% -> 91%; fires attended at once 16% -> 32% |
 | 4. Scouts stuck at walls (4.16) | Why do scouts sit still and hug walls? | Missing incentive, not perception: an exploration reward with no STILL stops it; team gain small | The global critic largely solves it; the scout fix improves search further but not the team |
@@ -24,7 +24,7 @@ What each controlled study tested, found, and means, for the report's ablation s
 | MAPPO, one-tile reports | 64 | 41 | 20 | 54 | 1.93 | 16 |
 | IPPO, memory reports | 76 | 53 | 29 | 59 | 2.24 | 20 |
 | MAPPO, memory reports | 84 | 61 | 34 | 69 | 2.32 | 23 |
-| QMIX, memory reports (mixer on the global state) | 78 | 61 | 37 | 62 | 2.46 | 18 |
+| QMIX, memory reports (recurrent, mixer on the global state) | 86 | 71 | 49 | 72 | 2.59 | 21 |
 | **MAPPO, memory reports + global critic** | **96** | **91** | **72** | **90** | **2.72** | **32** |
 | oracle | 100 | 100 | 100 | 100 | 2.98 | 45 |
 
@@ -32,7 +32,7 @@ What each controlled study tested, found, and means, for the report's ablation s
 
 ## 1. IPPO, MAPPO and QMIX
 
-On the early setup IPPO and MAPPO were roughly tied, IPPO training 15-20% faster (4.9): a critic that only concatenates local observations knows little more than the actors together. On the meta-map, IPPO with memory reports was unstable on the old fire (two seeds learned, two collapsed late, one never learned; 4.11). On the final environment (4.20) IPPO no longer collapses, but memory reports add only 0 to +12 points to it, while MAPPO with a critic on the true global state is ahead of IPPO with the same reports on every scenario and seed (+20 to +43). QMIX, whose mixer is conditioned on the same global state, contains 61% of three-fire episodes once its replay buffer is kept across curriculum scenarios (48% before): level with MAPPO with memory reports and IPPO, 18 to 35 points below MAPPO with the global critic; reward shaping and larger training settings made it worse. **Meaning:** centralized training pays off once the critic sees real global information, not merely more of the same local views; this is where MAPPO clearly beats independent learners, and a value-mixing method with the same global state does not reach it.
+On the early setup IPPO and MAPPO were roughly tied, IPPO training 15-20% faster (4.9): a critic that only concatenates local observations knows little more than the actors together. On the meta-map, IPPO with memory reports was unstable on the old fire (two seeds learned, two collapsed late, one never learned; 4.11). On the final environment (4.20) IPPO no longer collapses, but memory reports add only 0 to +12 points to it, while MAPPO with a critic on the true global state is ahead of IPPO with the same reports on every scenario and seed (+20 to +43). QMIX, whose mixer is conditioned on the same global state, improved with two changes to the first implementation: keeping its replay buffer across curriculum scenarios (three fires 48% -> 61%) and recurrent agent networks trained on whole episodes (61% -> 71%). It is then ahead of IPPO and MAPPO with memory reports (not significantly against MAPPO) and 10 to 23 points below MAPPO with the global critic; reward shaping, n-step returns, double-Q targets and larger training settings did not help. **Meaning:** centralized training pays off once the critic sees real global information, not merely more of the same local views; this is where MAPPO clearly beats independent learners, and a value-mixing method with the same global state comes closer but does not reach it.
 
 ## 2. Making them learn
 

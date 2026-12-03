@@ -95,8 +95,8 @@ def test_a_house_is_lost_once_any_of_its_tiles_burns():
         env.close()
 
 
-def test_threat_reports_say_how_close_a_cluster_is_to_a_house():
-    options = {"variant": "clusters", "report_source": "view", "size": 15, "fire_stage": "1",
+def test_threat_reports_say_how_close_a_fire_is_to_a_house():
+    options = {"variant": "meta_map", "report_source": "view", "size": 15, "fire_stage": "1",
                "alpha": 0.0, "random_spawn": True, "building_shapes": SHAPES}
     env = make_env(**options, threat_reports=True)
     plain = make_env(**options)
@@ -107,10 +107,10 @@ def test_threat_reports_say_how_close_a_cluster_is_to_a_house():
         assert env.threat(bx, by) == 1.0
         d = min(max(abs(1 - x), abs(1 - y)) for x, y in env.building_positions)
         assert env.threat(1, 1) == pytest.approx(1 / (1 + d)) and d >= 1
-        messages = np.asarray([[1, bx, by, 9], [0, 0, 0, 0], [0, 0, 0, 0]])
+        messages = np.asarray([[1, bx, by], [0, 0, 0], [0, 0, 0]])
         features = env.report_features(messages)
-        assert features.shape == (3, 2) and features[0].tolist() == [1.0, 1.0] and not features[1].any()
-        assert plain.report_features(messages).shape == (3, 1)  # Unchanged without the option.
+        assert features.shape == (3, 1) and features[0].tolist() == [1.0] and not features[1].any()
+        assert plain.report_features(messages).shape == (3, 0)  # No extra input without the option.
     finally:
         env.close()
         plain.close()

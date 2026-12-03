@@ -12,10 +12,12 @@ from fighting_fire_together.qmix import QMIXConfig
 from fighting_fire_together.training import load_checkpoint, train
 
 # Small enough that updates and target syncs happen within a few dozen steps.
+# Feed-forward agent networks (the recurrent default has its own tests below).
 TINY = QMIXConfig(batch_size=8, buffer_capacity=64, learning_starts=16, train_every=2,
-                  target_update_interval=8, epsilon_decay_steps=32)
+                  target_update_interval=8, epsilon_decay_steps=32, recurrent=False)
+TINY_RNN = QMIXConfig(**{**TINY.__dict__, "recurrent": True, "batch_size": 2, "learning_starts": 8})
 MAP = {"size": 9, "max_steps": 20}
-META_MAP = {"variant": "clusters", "report_source": "memory", "global_critic_state": True,
+META_MAP = {"variant": "meta_map", "report_source": "memory", "global_critic_state": True,
             "share_positions": True, "agent_coverage": True}
 
 
@@ -84,5 +86,57 @@ def test_registry_passes_qmix_settings_separately_from_the_environment():
     assert "qmix" not in options
     config = qmix_config("core-realistic", "qmix_buffer")
     assert config.buffer_capacity == 20_000 and not config.keep_buffer
-    assert qmix_config("core-realistic", "qmix") == QMIXConfig()
+    assert qmix_config("core-realistic", "qmix") == QMIXConfig() and QMIXConfig().recurrent
+    assert not qmix_config("core-realistic", "qmix_ff").recurrent
     assert qmix_config("core-realistic", "memory_critic") is None
+
+
+def test_recurrent_qmix_trains_on_episodes_saves_reloads_and_evaluates(tmp_path):
+    learner, log = train("qmix", curriculum=[Stage("1", 0.03, 80), Stage("2", 0.05, 40)], output=tmp_path,
+                         eval_episodes=1, replay=0.5, qmix=TINY_RNN, **MAP, **META_MAP)
+    assert learner.recurrent and log["updates"], "no recurrent update ran"
+    reloaded, saved = load_checkpoint(tmp_path / "model.pt")
+    assert reloaded.recurrent
+    for name, tensor in learner.state_dict().items():
+        assert torch.equal(tensor, reloaded.state_dict()[name]), name
+    policy = trained_policy(reloaded, saved)
+    results = evaluation_suite(policy, saved["env_config"], [("1", 0.03)], episodes=2, seed=0)
+    assert 0.0 <= results["1@0.03"]["contained_fraction"] <= 1.0
+
+
+def test_recurrent_update_masks_padding_of_shorter_episodes():
+    from fighting_fire_together.qmix import RecurrentQMIXLearner
+
+    sizes, counts = {"0": 6, "1": 6}, {"0": 2, "1": 2}
+    learner = RecurrentQMIXLearner(sizes, counts, config=TINY_RNN)
+
+    def step(t, done):
+        obs = {k: torch.cat([torch.full((4,), float(t)), torch.ones(2)]) for k in sizes}
+        return {"states": obs, "actions": {"0": 0, "1": 1}, "reward": 1.0, "next_states": obs, "done": done}
+
+    short, long = [step(0, False), step(1, True)], [step(t, t == 4) for t in range(5)]
+    _, _, _, rewards, dones, mask = learner._sequences([short, long])
+    assert mask.tolist() == [[1, 1, 0, 0, 0], [1, 1, 1, 1, 1]] and dones[0, 1] == 1 and rewards[0, 2] == 0
+    stats = learner.update_episodes([short, long])
+    assert all(torch.isfinite(torch.tensor(v)) for v in stats.values())
+
+
+def test_checkpoints_from_before_the_recurrent_default_load_as_feed_forward(tmp_path):
+    train("qmix", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, eval_episodes=1, qmix=TINY, **MAP)
+    saved = torch.load(tmp_path / "model.pt", map_location="cpu", weights_only=True)
+    del saved["qmix"]["recurrent"], saved["qmix"]["keep_buffer"]  # As saved before these options.
+    torch.save(saved, tmp_path / "model.pt")
+    learner, _ = load_checkpoint(tmp_path / "model.pt")
+    assert not learner.recurrent and not learner.config.keep_buffer
+
+
+def test_scout_reward_adds_the_scouts_search_rewards_to_the_team_reward(tmp_path):
+    from fighting_fire_together.studies.meta_map import arm_spec, qmix_config
+
+    config = QMIXConfig(**{**TINY.__dict__, "scout_reward": True})
+    _, log = train("qmix", curriculum=[Stage("1", 0.03, 32)], output=tmp_path, eval_episodes=1,
+                   qmix=config, explore_weight=0.02, spot_weight=0.5, **MAP)
+    assert log["reward"] == "task_reward + scout search"
+    assert qmix_config("qmix-scouts", "qmix_scout_reward").scout_reward
+    assert not qmix_config("qmix-scouts", "qmix").scout_reward
+    assert arm_spec("qmix-scouts", "qmix_scouts_move")[1]["scouts_always_move"]

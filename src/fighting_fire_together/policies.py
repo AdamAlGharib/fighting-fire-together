@@ -78,10 +78,15 @@ class QMIXPolicy:
 
     def __init__(self, learner: QMIXLearner):
         self.learner = learner
-        
+        self.hidden = None  # Recurrent QMIX: this policy's own hidden state, reset per episode.
+
     def moves(self, env, observations):
         states = encode_observations(env, observations)
-        return self.learner.select_actions(states, epsilon = 0.0)
+        if not self.learner.recurrent:
+            return self.learner.select_actions(states, epsilon = 0.0)
+        if self.hidden is None or env.upstream.step_count == 0:
+            self.hidden = self.learner.initial_hidden()
+        return self.learner.select_actions(states, 0.0, self.hidden)
 
 
 def trained_policy(learner: PPOLearner | QMIXLearner, saved: dict) -> Policy:
