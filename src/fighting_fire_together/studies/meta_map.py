@@ -38,6 +38,10 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
     scouts' search rewards in the team reward), qmix_scouts_move (scouts cannot stay put)
 - message-vocab: learned messages with 5 or 16 symbols per scout (MAPPO with the global critic,
     350k), to pick the vocabulary of the communication study
+- message-held: learned_16_held, learned messages (16 symbols) where symbol 0 is silence and
+    extinguishers keep each scout's last message with its age and the sender's position
+    (reports.py ``held_messages``); MAPPO with the global critic, 350k; against message-vocab's
+    learned_16 and no-clusters' memory_critic
 - communication: the final comparison, IPPO / MAPPO with the global critic / QMIX x no messages /
     hand-coded (memory tile reports) / learned symbols (LEARNED_SYMBOLS), 350k; only the message
     mode differs (shaping and critic state are the same in every mode, reports.py)
@@ -242,6 +246,11 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
         **{f"learned_{n}": ("mappo_global", {**FINAL_SETUP, "message_mode": "learned",
                                              "symbol_count": n}, CURRICULUM_350K)
            for n in (5, 16)},
+    },
+    "message-held": {
+        # Learned messages that can say "fire near me" and outlast one step (see the docstring).
+        "learned_16_held": ("mappo_global", {**FINAL_SETUP, **MESSAGES["learned"],
+                                             "held_messages": True}, CURRICULUM_350K),
     },
     "communication": {
         # The final comparison: 3 algorithms x 3 message modes on FINAL_SETUP. IPPO ignores the

@@ -14,7 +14,11 @@ Message modes (``message_mode``, the communication study):
 - ``"learned"``: each scout sends one of ``symbol_count`` symbols per step, chosen by its policy
   together with its move; extinguishers receive one one-hot row per scout on the next step. The
   symbols have no built-in meaning. Position sharing (``closer_teammates``) needs coordinates, so
-  it stays zero.
+  it stays zero. With ``held_messages``, symbol 0 is silence and each extinguisher keeps every
+  scout's last other symbol, with its age (steps / ``max_steps``, at most 1) and the offset from
+  the extinguisher to where the scout was when it sent it, as a radio call carries the caller's
+  location. A symbol can then mean "fire near me", and it is not lost after one step (the actors
+  have no memory). The symbols still have no built-in meaning.
 - ``"none"`` (``communication_enabled=False``): no messages, and no shared map either: each scout
   observes a private memory of what it has seen itself.
 
@@ -71,6 +75,7 @@ class MetaMapEnv(FightingFireTogetherEnv):
         threat_reports: bool = False,
         message_mode: str | None = None,
         symbol_count: int = 5,
+        held_messages: bool = False,
         **kwargs: Any,
     ) -> None:
         if report_source not in REPORT_SOURCES:
@@ -88,12 +93,15 @@ class MetaMapEnv(FightingFireTogetherEnv):
             raise ValueError("learned messages need symbol_count >= 2")
         if threat_reports and message_mode == "learned":
             raise ValueError("threat_reports needs coordinate reports, not learned symbols")
+        if held_messages and message_mode != "learned":
+            raise ValueError("held_messages applies to learned messages")
         self.report_source = report_source
         self.report_slots = report_slots
         self.global_critic_state = global_critic_state
         self.threat_reports = threat_reports
         self.message_mode = message_mode
         self.symbols = symbol_count if message_mode == "learned" else 0
+        self.held_messages = held_messages
         super().__init__(**kwargs)
 
         # The shared memory is the team's knowledge in every mode (every agent's view; with
@@ -106,9 +114,12 @@ class MetaMapEnv(FightingFireTogetherEnv):
         self._critic_reports = np.zeros((report_slots, 3), dtype=np.int64)
 
         learned = message_mode == "learned"
-        self.messages = np.zeros(
-            (self.scout_count, self.symbols) if learned else (report_slots, 3), dtype=np.int64
-        )
+        if held_messages:  # Per scout: one-hot symbol, age, sender (x, y) when sent.
+            self.messages = np.zeros((self.scout_count, self.symbols + 3), dtype=np.float32)
+        else:
+            self.messages = np.zeros(
+                (self.scout_count, self.symbols) if learned else (report_slots, 3), dtype=np.int64
+            )
         report = [2, self.size, self.size]
         if learned:
             sent = spaces.Dict({str(i): spaces.Discrete(self.symbols)
@@ -123,7 +134,8 @@ class MetaMapEnv(FightingFireTogetherEnv):
             )
         observation = dict(self.observation_space["0"].spaces)
         observation["messages"] = (
-            spaces.MultiBinary(self.messages.shape) if learned
+            spaces.Box(0.0, float(self.size - 1), self.messages.shape, np.float32) if held_messages
+            else spaces.MultiBinary(self.messages.shape) if learned
             else spaces.MultiDiscrete(
                 np.tile(report if self.communication_enabled else [1, 1, 1], (report_slots, 1))
             )
@@ -184,6 +196,8 @@ class MetaMapEnv(FightingFireTogetherEnv):
             if not self.action_space["messages"].contains(symbols):
                 raise ValueError(f"messages must hold one symbol from 0 to {self.symbols - 1} "
                                  "per scout")
+            if self.held_messages:
+                return self._hold(symbols)
             onehot = np.zeros_like(self.messages)
             for key, symbol in symbols.items():
                 onehot[int(key), int(symbol)] = 1
@@ -197,10 +211,31 @@ class MetaMapEnv(FightingFireTogetherEnv):
         reports[reports[:, 0] == 0] = 0
         return reports
 
+    def _hold(self, symbols: dict[str, int]) -> np.ndarray:
+        """Held messages: age the last ones; a scout's non-zero symbol replaces its row."""
+        held = self.messages.copy()
+        heard = held[:, : self.symbols].any(axis=1)
+        held[heard, self.symbols] = np.minimum(
+            1.0, held[heard, self.symbols] + 1.0 / self.upstream.max_steps
+        )
+        for key, symbol in symbols.items():
+            if symbol:  # Symbol 0 is silence: the scout's last message stays.
+                row = held[int(key)]
+                row[:] = 0
+                row[int(symbol)] = 1
+                row[self.symbols + 1 :] = self.agent_position(int(key))
+        return held
+
     def reported_fire_positions(self) -> set[tuple[int, int]]:
         return set() if self.message_mode == "learned" else super().reported_fire_positions()
 
     def encode_reports(self, messages: np.ndarray, position: np.ndarray) -> np.ndarray:
+        if self.held_messages:  # Symbol, age, and the sender's offset from this agent.
+            encoded = messages.astype(np.float32)  # A copy.
+            heard = encoded[:, : self.symbols].any(axis=1, keepdims=True)
+            offset = (encoded[:, self.symbols + 1 :] - position) / (self.size - 1)
+            encoded[:, self.symbols + 1 :] = np.where(heard, offset, 0.0)
+            return encoded
         if self.message_mode == "learned":
             return messages.astype(np.float32)  # One-hot symbol per scout; all zero: none yet.
         return super().encode_reports(messages, position)

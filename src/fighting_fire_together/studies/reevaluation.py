@@ -60,6 +60,8 @@ PAIRS = [
     ("qmix_scout_reward", "qmix"), ("qmix_scouts_move", "qmix"),
     # Learned-message vocabulary; against hand-coded reports (no-clusters' memory_critic).
     ("learned_16", "learned_5"), ("memory_critic", "learned_5"), ("memory_critic", "learned_16"),
+    # Held learned messages (symbol 0 silence; last message kept with age and sender position).
+    ("learned_16_held", "learned_16"), ("memory_critic", "learned_16_held"),
     # Communication: each message mode within an algorithm, and the algorithms within a mode.
     *[pair for name in ("ippo", "mappo", "qmix") for pair in (
         (f"{name}_hand", f"{name}_none"), (f"{name}_learned", f"{name}_none"),

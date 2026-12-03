@@ -111,7 +111,8 @@ class GifRecorder:
         self.reports.set_offsets(reported if reported else np.empty((0, 2)))
         if getattr(env, "message_mode", None) == "learned":
             for index, report in enumerate(env.messages):
-                label = f"S{index}: {int(report.argmax())}" if report.any() else f"S{index}"
+                symbol = report[: env.symbols]  # Held messages add age and sender position.
+                label = f"S{index}: {int(symbol.argmax())}" if symbol.any() else f"S{index}"
                 self.labels[index].set_text(label)
         self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
         self.status.set_text(

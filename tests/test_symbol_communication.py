@@ -182,3 +182,61 @@ def test_learned_train_and_reload_uses_symbols(algorithm, tmp_path):
         np.testing.assert_array_equal(following["2"]["messages"][0], [0, 0, 0, 0, 1])
     finally:
         env.close()
+
+
+def test_held_messages_keep_the_last_symbol_with_age_and_sender():
+    env = make_env(**WORLD, message_mode="learned", symbol_count=16, held_messages=True,
+                   fire_stage="1")
+    try:
+        env.reset(seed=7)
+        width = 16 + 3
+        sender = np.asarray(env.agent_position(0), dtype=np.float32)
+        still = {"2": STILL, "3": STILL}
+        # Scout 0 says 5, scout 1 is silent (symbol 0).
+        after, *_ = env.step(env.policy_action({"0": 5, "1": 0, **still}))
+        assert env.observation_space.contains(after)
+        assert not after["0"]["messages"].any()  # Scouts do not receive messages.
+        inbox = after["2"]["messages"]
+        assert inbox.shape == (2, width)
+        expected = np.zeros(width, dtype=np.float32)
+        expected[5] = 1
+        expected[17:] = sender
+        np.testing.assert_array_equal(inbox[0], expected)
+        assert not inbox[1].any()
+        # Next step scout 0 is silent: its message stays, one step older; scout 1 says 3.
+        after, *_ = env.step(env.policy_action({"0": 0, "1": 16 * STILL + 3, **still}))
+        inbox = after["2"]["messages"]
+        expected[16] = 1 / env.upstream.max_steps
+        np.testing.assert_allclose(inbox[0], expected)
+        assert inbox[1, 3] == 1 and inbox[1, 16] == 0
+        # Encoded: the sender's offset from the receiver; rows never heard stay zero.
+        position = after["2"]["position"].astype(np.float32)
+        encoded = env.encode_reports(inbox, position)
+        np.testing.assert_allclose(encoded[0, 17:], (sender - position) / (env.size - 1))
+        np.testing.assert_array_equal(encoded[0, :17], inbox[0, :17])
+        env.reset(seed=8)
+        assert not env.messages.any()
+    finally:
+        env.close()
+    with pytest.raises(ValueError):
+        make_env(**WORLD, message_mode="hand-coded", held_messages=True)
+
+
+def test_held_messages_train_and_reload(tmp_path):
+    env_config = {**WORLD, "message_mode": "learned", "symbol_count": 16, "held_messages": True}
+    _, log = train("mappo_global", curriculum=[Stage("1", 0.03, 64)], output=tmp_path,
+                   rollout_steps=16, eval_episodes=1, **env_config)
+    assert log["updates"] and log["evaluations"]
+    learner, saved = load_checkpoint(tmp_path / "model.pt")
+    assert saved["env_config"]["held_messages"]
+    env = make_env(**saved["env_config"])
+    try:
+        obs, _ = env.reset(seed=0)
+        policy = trained_policy(learner, saved)
+        for _ in range(3):
+            action = policy_joint_action(policy, env, obs)
+            assert env.action_space.contains(action)
+            obs, *_ = env.step(action)
+            assert env.observation_space.contains(obs)
+    finally:
+        env.close()

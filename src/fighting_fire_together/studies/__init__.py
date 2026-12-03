@@ -9,6 +9,7 @@
 | ``behaviour`` | 4.14-4.20 | how the team behaved: scouts, extinguishers and houses on the same episodes, with references |
 | ``videos`` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios |
 | ``communication_pilot`` | - | short matched run of the message modes, with a message-shuffle test |
+| ``message_probe`` | - | do learned symbols carry fire information (speaker), and are they used (shuffle test)? |
 
 Run from the repository root (outputs go to ``outputs/``), e.g.
 ``python -m fighting_fire_together.studies.meta_map --study cluster-study --seeds 7,8``.
