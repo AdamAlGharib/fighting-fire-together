@@ -1,0 +1,127 @@
+diff --git a/src/fighting_fire_together/qmix.py b/src/fighting_fire_together/qmix.py
+index 9dcc1bb..75832ea 100644
+--- a/src/fighting_fire_together/qmix.py
++++ b/src/fighting_fire_together/qmix.py
+@@ -26,8 +26,16 @@ class QMIXConfig:
+     # change (the first implementation): with curriculum replay that skipped about half of all updates
+     # and contained 13 points fewer three-fire episodes (report notes 4.20).
+     keep_buffer: bool = True
++    # Team reward (both off: the shared task reward alone). shaped_reward: the mean of the agents'
++    # own rewards, i.e. the task reward plus each agent's shaping terms, as the PPO learners receive
++    # them. coverage_reward: the task reward plus the team coverage shaping (potential-based, so it
++    # does not change which policy is optimal); the scouts' exploration bonuses are left out.
++    shaped_reward: bool = False
++    coverage_reward: bool = False
+ 
+     def __post_init__(self):
++        if self.shaped_reward and self.coverage_reward:
++            raise ValueError("choose one of shaped_reward and coverage_reward")
+         if not 0.0 <= self.gamma <= 1.0:
+             raise ValueError("gamma must be between 0 and 1")
+ 
+diff --git a/src/fighting_fire_together/studies/meta_map.py b/src/fighting_fire_together/studies/meta_map.py
+index 7239ccf..cdd4c12 100644
+--- a/src/fighting_fire_together/studies/meta_map.py
++++ b/src/fighting_fire_together/studies/meta_map.py
+@@ -186,6 +186,16 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
+         "qmix_buffer": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_BUFFER}}, CURRICULUM_300K),
+         "qmix_epsilon": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_EPSILON}}, CURRICULUM_300K),
+         "qmix_target": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_TARGET}}, CURRICULUM_300K),
++        # Team rewards with shaping (removed after testing; report notes 4.20): the mean of the
++        # agents' shaped rewards, with and without the buffer kept; the task reward plus the team
++        # coverage shaping; and that with every training setting above and the buffer kept.
++        "qmix_shaped": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, "shaped_reward": True}},
++                        CURRICULUM_300K),
++        "qmix_shaped_keep": ("qmix", {**FINAL_SETUP, "qmix": {"shaped_reward": True}}, CURRICULUM_300K),
++        "qmix_coverage": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, "coverage_reward": True}},
++                          CURRICULUM_300K),
++        "qmix_tuned": ("qmix", {**FINAL_SETUP, "qmix": {
++            **QMIX_BUFFER, **QMIX_EPSILON, **QMIX_TARGET, "coverage_reward": True}}, CURRICULUM_300K),
+     },
+ }
+ CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
+diff --git a/src/fighting_fire_together/studies/reevaluation.py b/src/fighting_fire_together/studies/reevaluation.py
+index ca2013e..342a883 100644
+--- a/src/fighting_fire_together/studies/reevaluation.py
++++ b/src/fighting_fire_together/studies/reevaluation.py
+@@ -53,6 +53,9 @@ PAIRS = [
+     # QMIX (4.20): against the PPO setups, and its tuning against the first implementation.
+     ("memory_critic", "qmix"), ("qmix", "ippo_memory"), ("qmix", "memory"), ("qmix", "qmix_clear"),
+     ("qmix_buffer", "qmix_clear"), ("qmix_epsilon", "qmix_clear"), ("qmix_target", "qmix_clear"),
++    # Team rewards with shaping, each against the same buffer setting; the combination against both.
++    ("qmix_shaped", "qmix_clear"), ("qmix_shaped_keep", "qmix"), ("qmix_shaped_keep", "qmix_shaped"),
++    ("qmix_coverage", "qmix_clear"), ("qmix_tuned", "qmix"), ("memory_critic", "qmix_tuned"),
+     # Work splitting (4.15).
+     ("rebalanced", "memory_critic"),
+     # Scout search (4.16): each scout fix against the control.
+diff --git a/src/fighting_fire_together/training.py b/src/fighting_fire_together/training.py
+index c23ad4a..e20b270 100644
+--- a/src/fighting_fire_together/training.py
++++ b/src/fighting_fire_together/training.py
+@@ -339,13 +339,18 @@ def train_qmix(
+             moves = learner.select_actions(states, epsilon)
+             action = env.joint_action(moves)
+ 
+-            observations, _, terminated, truncated, infos = env.step(action)
++            observations, rewards, terminated, truncated, infos = env.step(action)
+             next_states = encode_observations(env, observations)
+             ended = bool(terminated or truncated)
+ 
+-            # QMIX learns from the shared task reward only: folding the shaping terms into its one
+-            # team reward made it worse (report notes 4.20).
+-            reward = float(infos["0"]["task_reward"])
++            # One team reward: the task reward; with shaped_reward the mean of the agents' rewards;
++            # with coverage_reward the task reward plus the team coverage shaping.
++            if config.shaped_reward:
++                reward = float(np.mean([rewards[key] for key in learner.agent_keys]))
++            elif config.coverage_reward:
++                reward = float(infos["0"]["task_reward"] + infos["0"]["coverage_shaping"])
++            else:
++                reward = float(infos["0"]["task_reward"])
+             buffer.add(states, moves, reward, next_states, ended)
+ 
+             totals.add(infos["0"])
+@@ -453,7 +458,8 @@ def train_qmix(
+             "observation_sizes": observation_sizes,
+             "action_counts": action_counts,
+             "hidden_size": config.hidden_size,
+-            "reward": "task_reward",
++            "reward": ("mean agent reward" if config.shaped_reward
++                       else "task reward + coverage shaping" if config.coverage_reward else "task_reward"),
+             "replay": replay,
+             "evaluation": {
+                 "episodes": eval_episodes,
+diff --git a/tests/test_qmix.py b/tests/test_qmix.py
+index 129eee2..5e14fa0 100644
+--- a/tests/test_qmix.py
++++ b/tests/test_qmix.py
+@@ -86,3 +86,29 @@ def test_registry_passes_qmix_settings_separately_from_the_environment():
+     assert config.buffer_capacity == 20_000 and not config.keep_buffer
+     assert qmix_config("core-realistic", "qmix") == QMIXConfig()
+     assert qmix_config("core-realistic", "memory_critic") is None
++
++
++def test_qmix_team_reward_options(tmp_path):
++    stage = [Stage("1", 0.03, 32)]
++    logs = {}
++    for name, options in {"task": {}, "shaped": {"shaped_reward": True},
++                          "coverage": {"coverage_reward": True}}.items():
++        config = QMIXConfig(**{**TINY.__dict__, **options})
++        _, logs[name] = train("qmix", curriculum=stage, output=tmp_path / name, eval_episodes=1,
++                              qmix=config, **MAP)
++    assert logs["task"]["reward"] == "task_reward"
++    assert logs["shaped"]["reward"] == "mean agent reward"
++    assert logs["coverage"]["reward"] == "task reward + coverage shaping"
++    with pytest.raises(ValueError):
++        QMIXConfig(shaped_reward=True, coverage_reward=True)
++
++
++def test_registry_reproduces_the_archived_team_reward_arms():
++    from fighting_fire_together.studies.meta_map import qmix_config
++
++    # As trained on ad8be33, where a new buffer at every scenario change was the default.
++    shaped = qmix_config("core-realistic", "qmix_shaped")
++    assert shaped.shaped_reward and not shaped.keep_buffer
++    assert qmix_config("core-realistic", "qmix_shaped_keep").keep_buffer
++    tuned = qmix_config("core-realistic", "qmix_tuned")
++    assert tuned.coverage_reward and tuned.keep_buffer and tuned.buffer_capacity == 20_000

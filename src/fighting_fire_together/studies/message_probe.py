@@ -12,7 +12,8 @@ Two diagnostics per trained run, on fresh episodes (greedy policies, as in ``ree
   extinguishers receive inboxes from other episodes of the same scenario (same step parity);
   if they rely on the messages, containment drops and their greedy moves change.
 
-    python -m fighting_fire_together.studies.message_probe --run outputs/runs/350k/message-vocab/learned_16_seed7
+    python -m fighting_fire_together.studies.message_probe \
+        --run outputs/runs/350k/message-vocab/learned_16_seed7
     python -m fighting_fire_together.studies.message_probe --summarize OUT RUN [RUN ...]
 
 The first writes ``message_probe.json`` into the run folder; the second tables several runs.
@@ -146,7 +147,8 @@ def summarize_runs(output: Path, runs: list[Path]) -> None:
     """Table the probes of several runs, grouped by arm (the folder name without _seed<n>)."""
     groups: dict[str, list[dict]] = defaultdict(list)
     for run in runs:
-        groups[run.name.rsplit("_seed", 1)[0]].append(json.loads((run / "message_probe.json").read_text()))
+        probe_result = json.loads((run / "message_probe.json").read_text())
+        groups[run.name.rsplit("_seed", 1)[0]].append(probe_result)
     labels = [scenario_label(*s) for s in SCENARIOS]
     first = next(iter(groups.values()))[0]
     lines = ["# Message probe", "",
@@ -157,17 +159,19 @@ def summarize_runs(output: Path, runs: list[Path]) -> None:
              "| moves changed |", "|---|---|---|---|---|---|---|"]
     for arm, results in groups.items():
         for label in labels:
-            entries = [r["scenarios"][label] for r in results if "shuffled" in r["scenarios"][label]]
+            entries = [r["scenarios"][label] for r in results
+                       if "shuffled" in r["scenarios"][label]]
             if not entries:
                 continue
             get = lambda key, part: [100 * e[part][key] if key == "contained_fraction"  # noqa: E731
                                      else e[part][key] for e in entries]
             changed = [100 * e["changed_moves"] / max(1, e["compared_moves"]) for e in entries]
-            lines.append(
-                f"| {arm} (n={len(entries)}) | {label} | {_cell(get('contained_fraction', 'natural'), '.0f')}% "
-                f"| {_cell(get('contained_fraction', 'shuffled'), '.0f')}% "
-                f"| {_cell(get('buildings_saved', 'natural'), '.2f')} "
-                f"| {_cell(get('buildings_saved', 'shuffled'), '.2f')} | {_cell(changed, '.0f')}% |")
+            cells = [f"{_cell(get('contained_fraction', 'natural'), '.0f')}%",
+                     f"{_cell(get('contained_fraction', 'shuffled'), '.0f')}%",
+                     _cell(get("buildings_saved", "natural"), ".2f"),
+                     _cell(get("buildings_saved", "shuffled"), ".2f"),
+                     f"{_cell(changed, '.0f')}%"]
+            lines.append(f"| {arm} (n={len(entries)}) | {label} | " + " | ".join(cells) + " |")
     lines += ["", "## Speaker: what a scout's symbol tells about what it knows", "",
               "Mutual information in bits, then as a share of the feature's entropy; chance: the "
               "same with symbols shuffled across steps.", "",
@@ -184,10 +188,12 @@ def summarize_runs(output: Path, runs: list[Path]) -> None:
                 bits = [s[name]["bits"] for s in stats]
                 share = [100 * s[name]["share"] for s in stats]
                 chance = [100 * s[name]["chance_share"] for s in stats]
-                cells.append(f"{_cell(bits, '.3f')} ({_cell(share, '.0f')}%; chance {_cell(chance, '.1f')}%)")
-            lines.append(
-                f"| {arm} (n={len(stats)}) | {label} | {_cell([s['symbols_used'] for s in stats], '.0f')} "
-                f"| {_cell([s['symbol_entropy_bits'] for s in stats], '.2f')} | " + " | ".join(cells) + " |")
+                cells.append(f"{_cell(bits, '.3f')} ({_cell(share, '.0f')}%; "
+                             f"chance {_cell(chance, '.1f')}%)")
+            used = _cell([s["symbols_used"] for s in stats], ".0f")
+            bits = _cell([s["symbol_entropy_bits"] for s in stats], ".2f")
+            lines.append(f"| {arm} (n={len(stats)}) | {label} | {used} | {bits} | "
+                         + " | ".join(cells) + " |")
     output.mkdir(parents=True, exist_ok=True)
     (output / "summary.md").write_text("\n".join(lines) + "\n")
     print(output / "summary.md")

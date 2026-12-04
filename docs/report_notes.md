@@ -28,6 +28,8 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 
 **Meta-map studies (4.10-4.15; Alliance cluster, size-21 map, 5 seeds, re-evaluated on 100 fresh episodes per scenario plus unseen spread rates).** Scouts report fire clusters from the team's shared memory instead of one visible tile, and MAPPO's critics read a privileged global state. (Clusters are outdated: an ablation found they add nothing over reporting remembered fire tiles, and they were removed; see 4.20, "Clusters removed".) This is the largest gain since the wait-step fix: three-fire containment 19% -> 50% at 200k steps (one-tile reports -> `memory_critic`), better on every seed in every scenario, including spread rates never trained on (4.10). Why it works: the extinguishers gain from *knowing* about fires the scouts saw earlier, carried in the messages; a reward pointing at remembered fires only helps where fires start on fixed tiles (4.12). The memory reports need centralized training: with IPPO they make learning unstable (4.11), and with a centralized critic no single privileged input carries the gain, because the reports already hold most of it (4.13). Intent messages ("I'm going to this fire, ETA N", hand-coded or learned) do not make extinguishers split (4.14); measured on the true fire, the team already attends as many fires as the oracle on two fires, and on three fires attended fires barely move while containment varies widely. What does help three fires is more training: 1.5x the budget adds +17 points (50% -> 67%), while shifting the same budget toward three fires does not (4.15). Open: the 200k results are undertrained; the gap to the oracle on three fires (67% vs 99%) remains.
 
+**Communication study (4.21; final environment, 350k steps, 5 seeds; IPPO, MAPPO with the global critic, QMIX x no messages, hand-coded reports, learned symbols).** Hand-coded reports of remembered fire tiles help every algorithm (+13 to +39 points on multi-fire scenarios; MAPPO three fires 57% -> 91%). Learned symbols (16 per scout, sent with every move) help none: every difference from no messages is within ±9 points and not significant. A probe explains why: the symbols say mostly where the scout is (16-17% of that information) and little about where the fire is (4-5%), and swapping them between episodes changes the extinguishers' moves but not containment. Holding the last symbol with the sender's position lifted MAPPO by +11 to +14 points, but ablations showed that the position, not the symbols, carried the whole gain (two symbols scored the same; without the position nothing was left). The position is information the environment supplies, so it was dropped and the final learned arm stays plain 16 symbols. Figures: `studies/figures.py`.
+
 ## 2. Issues and fixes
 
 ### 2.1 Fire spread too fast: the task was close to unsolvable
@@ -435,7 +437,7 @@ Setup (`--study cluster-study`): map size 21 with a 150-step limit (with 100 ste
 
 IPPO (local critics only): `ippo_nearest`, `ippo_memory` (`--study ippo-cluster-study`). **Old-fire result:** with one-tile reports IPPO and MAPPO tied (as in 4.9); with memory reports IPPO became unstable: two seeds learned as well as MAPPO, two collapsed late, one never learned (three fires 16 ± 19%). **Final check: 4.20**: IPPO no longer collapses but gains little from memory reports; the large gain needs the centralized global critic.
 
-**GIFs (archived, old fire).** The best IPPO seed vs the best MAPPO seed (`studies/videos.py`) on the unseen scenarios: `outputs/videos/archive/200k-old-fire/` (README: models, outcome counts, what the clips show, caveats; on the cluster only, as `outputs/` is not in git). When only one of them contained the fire, it was MAPPO about three times as often (14 vs 5, 7 vs 1, 19 vs 7 episodes). They predate the realistic fire, the house clearance, the removal of clusters and the 350k budget, so they illustrate 4.10-4.11 only.
+**GIFs (archived, old fire).** The best IPPO seed vs the best MAPPO seed (`studies/videos.py`) on the unseen scenarios: `outputs/archive/videos-200k-old-fire/` (README: models, outcome counts, what the clips show, caveats; on the cluster only, as `outputs/` is not in git). When only one of them contained the fire, it was MAPPO about three times as often (14 vs 5, 7 vs 1, 19 vs 7 episodes). They predate the realistic fire, the house clearance, the removal of clusters and the 350k budget, so they illustrate 4.10-4.11 only.
 
 ### 4.12-4.14 Analyses whose code was removed
 
@@ -607,7 +609,7 @@ How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds
 - **Recurrent networks help further**: `qmix` − `qmix_ff` +8 to +12 points (4 of 5 seeds on every scenario; significant on three fires at random tiles, +10 ± 9, 5/0). Training-time evaluations were still rising at 300k (three fires 73% → 78% over the last stage), with only 5k updates (one per episode).
 - **QMIX is then the best setup without MAPPO's global-state critic**: +10 to +19 points over IPPO with memory reports and +1 to +15 over MAPPO with memory reports (4 of 5 seeds on three fires; not significant), and it saves significantly more houses than both on the three-fire scenarios (+0.35 to +0.61 over IPPO). It stays below `memory_critic` on every seed (+10 to +23 points, significant on four of five scenarios), though the difference in houses saved is not significant (2.59 vs 2.72 on three fires).
 - **Behaviour** (three fires, 0.06): recurrence does not make the scouts search better (stale cells 171, burning cells not in memory 59%; `qmix_ff` 161, 54%; `memory_critic` 107, 35%); its extinguishers attend slightly more fires (21% vs 18%; `memory_critic` 32%). The gain plausibly comes from the extinguishers acting on what they saw earlier in the episode, under partial observability.
-- **What did not help** (5 seeds each; code and runs archived in `nibi/archive/qmix-variants*/`):
+- **What did not help** (5 seeds each; code patches, results and READMEs archived in `outputs/archive/qmix-variants*/`):
   - on `qmix_clear`: a 20k replay buffer (−17 points on three fires), exploration decaying over 150k steps instead of 10k (−39), target sync every 200 updates instead of 50 (−12);
   - shaping in the team reward: all terms (−13), only the extinguishers' coverage term (−14), or all terms at 0.1x on `qmix_ff` (−16, 0/5 seeds);
   - on `qmix_ff`: n-step returns (n = 5: −29, n = 10: −43, 0/5 seeds), plausibly because returns over several exploratory steps from replay are biased toward old behaviour; double-Q targets (+2, no effect).
@@ -643,6 +645,125 @@ Behaviour columns: three fires, 0.06.
 
 A caution about the training-time evaluations (20 episodes): at 262.5k steps one `qmix_scout_reward` seed contained 20% of three-fire episodes and looked collapsed, yet at 350k it was that arm's best seed (81% over 100 episodes). Conclusions rest on the 100-episode re-evaluation only.
 
+### 4.21 Communication: no messages, hand-coded reports, learned symbols (the final comparison)
+
+**Design** (`--study communication`, 350k steps, seeds 7-11, the same evaluation seeds as every study). Three algorithms, each with three message modes, on `FINAL_SETUP`:
+
+- **Algorithms:** IPPO (local critics), MAPPO with the global-state critic (`mappo_global`), and recurrent QMIX (mixer on the same global state).
+- **Message modes:**
+  - **No messages** (`none`): no message actions, and each scout observes a private memory of what it saw itself.
+  - **Hand-coded** (`hand`): the 3 remembered fire tiles nearest a scout, from the team's shared memory. This is the setup of 4.20.
+  - **Learned** (`learned`): each step, each scout picks one of 16 symbols together with its move (one action, `move * 16 + symbol`). The extinguishers receive one one-hot row per scout on the next step. The symbols have no built-in meaning.
+- **Only what the agents observe differs.** Shaping targets, the scouts' search rewards, the critic's or mixer's global state and the behaviour measures all come from the team's shared memory in every mode (`reports.py`).
+- **Reused runs** (same configuration and code paths): `mappo_hand` is `no-clusters/memory_critic`, `qmix_hand` is `qmix-scouts/qmix`, and `mappo_learned` is `message-vocab/learned_16`.
+- **Vocabulary** (`--study message-vocab`, MAPPO): 16 symbols against Adam's 5. `learned_16` − `learned_5` ranges from −6 to +8 points, none significant (three fires 54% vs 46%). 16 was kept because it leaves room to name a map region.
+
+| arm | contained, 2 fires 0.05 | 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | houses saved, 3 fires 0.06 |
+|---|---|---|---|---|---|---|
+| random movement | 46% | 15% | 6% | 26% | 25% | 1.41 |
+| IPPO, none | 44 ± 6% | 18 ± 3% | 5 ± 2% | 30 ± 2% | 23 ± 4% | 1.54 |
+| IPPO, hand-coded | 73 ± 14% | 53 ± 22% | 28 ± 14% | 56 ± 15% | 60 ± 19% | 2.19 |
+| IPPO, learned | 46 ± 11% | 19 ± 8% | 7 ± 3% | 29 ± 3% | 21 ± 5% | 1.50 |
+| MAPPO, none | 77 ± 8% | 57 ± 8% | 27 ± 8% | 59 ± 6% | 58 ± 3% | 2.28 |
+| **MAPPO, hand-coded** | **98 ± 2%** | **91 ± 5%** | **65 ± 8%** | **84 ± 8%** | **89 ± 4%** | **2.73** |
+| MAPPO, learned | 77 ± 4% | 54 ± 7% | 25 ± 8% | 50 ± 2% | 56 ± 6% | 2.30 |
+| QMIX, none | 80 ± 8% | 62 ± 12% | 38 ± 14% | 61 ± 8% | 61 ± 12% | 2.50 |
+| QMIX, hand-coded | 93 ± 5% | 83 ± 4% | 62 ± 10% | 78 ± 6% | 79 ± 6% | 2.67 |
+| QMIX, learned | 81 ± 9% | 70 ± 6% | 45 ± 9% | 63 ± 4% | 66 ± 8% | 2.58 |
+| oracle | 100% | 100% | 100% | 100% | 100% | 2.98 |
+
+Paired differences in containment (points; 95% CI over seeds; seeds better/worse; * = CI excludes 0):
+
+| comparison | 2 fires, 0.05 | 3 fires, 0.06 | 3 fires, 0.08 | random tile, 0.10 | 3 fires, random tiles |
+|---|---|---|---|---|---|
+| IPPO: hand-coded − none | +29 ± 20* (5/0) | +35 ± 28* (5/0) | +23 ± 21* (5/0) | +27 ± 22* (5/0) | +37 ± 26* (5/0) |
+| IPPO: learned − none | +2 ± 19 (1/4) | +0 ± 13 (2/3) | +2 ± 3 (4/1) | −0 ± 4 (3/2) | −1 ± 8 (2/3) |
+| MAPPO: hand-coded − none | +21 ± 13* (5/0) | +34 ± 15* (5/0) | +39 ± 18* (5/0) | +25 ± 18* (5/0) | +32 ± 9* (5/0) |
+| MAPPO: learned − none | −0 ± 12 (3/2) | −3 ± 8 (1/4) | −1 ± 13 (2/2) | −9 ± 10 (1/4) | −2 ± 8 (1/2) |
+| QMIX: hand-coded − none | +13 ± 15 (4/1) | +21 ± 17* (5/0) | +24 ± 18* (5/0) | +17 ± 6* (5/0) | +19 ± 16* (5/0) |
+| QMIX: learned − none | +1 ± 17 (2/3) | +8 ± 12 (4/1) | +7 ± 17 (3/2) | +2 ± 14 (2/3) | +5 ± 12 (2/1) |
+
+How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds):
+
+| arm | scouts idle | scouts at the wall | stale cells | burning cells not in memory | fires attended | extinguisher back-and-forth | houses lost, fire started 2-3 tiles away |
+|---|---|---|---|---|---|---|---|
+| IPPO, none / hand-coded / learned | 51 / 56 / 55% | 52 / 41 / 67% | 193 / 161 / 182 | 62 / 55 / 60% | 19 / 28 / 20% | 34 / 35 / 37% | 57 / 32 / 56% |
+| MAPPO, none / hand-coded / learned | 33 / 25 / 40% | 32 / 27 / 37% | 148 / 110 / 137 | 48 / 39 / 44% | 28 / 47 / 26% | 30 / 11 / 29% | 29 / 10 / 28% |
+| QMIX, none / hand-coded / learned | 40 / 29 / 48% | 68 / 21 / 49% | 178 / 143 / 161 | 60 / 53 / 58% | 30 / 35 / 30% | 22 / 18 / 23% | 19 / 14 / 19% |
+
+- **Hand-coded messages help every algorithm.**
+  - The gain is +13 to +39 points on the multi-fire scenarios, with 4 or 5 of 5 seeds better everywhere.
+  - It is significant on all 8 scenarios for IPPO, on 7 of 8 for MAPPO (all but one fire, where both are near 100%), and on 6 of 8 for QMIX.
+  - On three fires (0.06) they save +0.18 (QMIX) to +0.65 (IPPO) more houses per episode.
+  - The largest absolute gain is MAPPO's: 57% → 91% on three fires.
+- **Learned messages help none of them.**
+  - Every difference from no messages lies within ±9 points, and none is significant.
+  - QMIX is numerically ahead (−0 to +8, 4 of 5 seeds on three fires); MAPPO is numerically behind (−0 to −9).
+  - With MAPPO, hand-coded beats learned by +21 to +40 points on 7 of 8 scenarios, all significant (one fire: +3).
+- **The algorithm ranking depends on the channel.**
+  - Without messages, MAPPO and QMIX tie (−15 to +2, not significant), and both are far ahead of IPPO (+22 to +43 points on every scenario beyond one fire).
+  - With hand-coded reports, MAPPO leads QMIX (+2 to +10, significant only on three fires at random tiles).
+  - With learned symbols, QMIX leads MAPPO (+10 to +20, significant on 6 of 8 scenarios). This comes from QMIX gaining a little and MAPPO losing a little, neither significant on its own.
+- **Behaviour.**
+  - Hand-coded reports are what let MAPPO's extinguishers split and settle: fires attended 47% vs 28% without messages, back-and-forth 11% vs 30%, and houses lost to nearby fires 10% vs 29%.
+  - Learned symbols leave the extinguishers as they are without messages (26%, 29%, 28%).
+  - With learned symbols the scouts idle more than with no messages (MAPPO 40% vs 33%, QMIX 48% vs 40%) and IPPO's scouts spend more time at walls (67% vs 52%). A plausible cause, not measured, is the scout's action space growing 16-fold (5 moves × 16 symbols).
+- **Training curves** (figure 1 below; training-time evaluation, 20 episodes per stage):
+  - Hand-coded reports lead from the first stage for every algorithm.
+  - Learned symbols track no messages throughout, so they are not a slower route to the same result within this budget.
+
+**Why the learned symbols do not help (MAPPO; `studies/message_probe.py`, 100 episodes on three fires at fixed and at random tiles).**
+
+- **Speaker:** a scout's symbol carries 4-5% of the information about the region of the nearest known fire (4 × 4 regions; mutual information over the feature's entropy; chance 0.2%), against 16-17% about the scout's own region. So the symbols mostly say where the scout is, not where the fire is.
+- **Listener:** giving the extinguishers the inboxes of another episode of the same scenario changes 30% of their greedy moves, yet containment stays the same (54% → 54%, 56% → 55%). The same test costs hand-coded reports 24-26 points (91% → 67%, 89% → 63%).
+- **Conclusion:** the extinguishers react to the symbols, but the symbols carry no fire location worth following.
+
+**Trying to make learned messages carry location** (`--study message-held`, `--study message-held-variants`; MAPPO, 350k, seeds 7-11; all variants trained together):
+
+- **Held messages** (`held_messages`):
+  - Symbol 0 is silence.
+  - Each extinguisher keeps every scout's last non-silent symbol, with its age and the offset to where the scout was when it sent it.
+  - The aim was to let a symbol mean "fire near me" and outlast one step (the actors have no memory).
+- **Variants**, each one change from held messages:
+  - no sender position (`sender_positions=False`);
+  - two symbols (speak or stay silent);
+  - pointing: 10 symbols, and symbol k points at block k of the scout's 3 × 3-block view, with the message carrying that tile (after Mordatch & Abbeel, 2018, where agents point when they have no language).
+
+| MAPPO arm | contained, 3 fires 0.06 | 3 fires 0.08 (unseen) | random tile 0.10 (unseen) | 3 fires, random tiles | symbol: nearest-fire region | symbol: own region | shuffled inboxes, containment change |
+|---|---|---|---|---|---|---|---|
+| no messages | 57 ± 8% | 27 ± 8% | 59 ± 6% | 58 ± 3% | - | - | - |
+| **learned, 16 symbols (final)** | **54 ± 7%** | **25 ± 8%** | **50 ± 2%** | **56 ± 6%** | 4-5% | 16-17% | −1 to 0 |
+| held, no sender position | 46 ± 13% | 25 ± 9% | 50 ± 5% | 51 ± 8% | 4-6% | 20-21% | +1 |
+| held + sender position | 68 ± 4% | 37 ± 5% | 62 ± 8% | 69 ± 5% | 3-4% | 19-20% | −3 to −5 |
+| held + position, 2 symbols | 62 ± 5% | 35 ± 8% | 61 ± 6% | 66 ± 4% | 1% | 3-4% | +2 to +4 |
+| held + pointing | 64 ± 8% | 40 ± 10% | 62 ± 5% | 67 ± 6% | 3-4% | 16% | 0 to +1 |
+| hand-coded | 91 ± 5% | 65 ± 8% | 84 ± 8% | 89 ± 4% | - | - | −24 to −26 |
+
+- **Held messages with the sender position helped**: +11 to +14 points over plain learned symbols, significant on four scenarios (5/0 seeds), and +11 over no messages on three fires.
+- **The whole gain is the sender position, not the symbols.**
+  - **Without the position**, held messages fall back to plain learned symbols: −7 to +2 points against them, none significant. Against the held control they lose up to 21 points, significant on three of eight scenarios, including three fires (−21 ± 18, 0/5) and three fires at random tiles (−18 ± 16, 0/5).
+  - **With two symbols** (one signal plus silence), the score equals 16 symbols on every scenario (−5 to +5, none significant).
+  - **Pointing** adds nothing (−3 to +3), and hand-coded reports still beat it by +13 to +27 points (significant on 7 of 8 scenarios).
+  - **No variant's symbols say where the fire is** (1-6% of the nearest-fire information).
+- **The sender position was dropped; the final learned arm is plain 16 symbols.**
+  - **Why:** in no other mode do the actors observe where the scouts are (position sharing covers only extinguishers). Attaching the scout's position to every message therefore hands the learned arm information that the environment supplies and the scouts did not learn to send. Its gain would measure that channel, not learned communication.
+  - **The pattern matches known pitfalls.** Reward can rise while the learned messages stay ungrounded (Kottur et al., 2017), and better reward with a learned channel does not show that the messages carry meaning (Lowe et al., 2019). Hence the probe.
+  - **Code:** the held-message options stay in the code as study arms (`held_messages`, `sender_positions`, `pointing`), off by default.
+- **Caveat on the shuffle test:** donor inboxes come from the same scenario, where scouts follow similar routes, so swapped sender positions stay close to the real ones. The test may therefore understate how much the extinguishers rely on positions.
+- **Not tried:** training objectives that reward informative messages and listeners that respond to them (positive signalling and listening; Eccles et al., 2019). They change the training loss, so every arm would have to be retrained for a fair comparison. Left as future work.
+
+**Verification.** All 45 runs of `communication` were checked against the study registry at the current commit (algorithm, seed, steps, curriculum, environment and QMIX configuration; checkpoints load). An exact-match check then retrained short runs with the code each arm trained on (4336971) and with the current code. The no-message and learned modes match bit for bit (every tensor of the checkpoints, the training updates and the evaluations; IPPO, MAPPO and QMIX, `nibi/jobs/exact_match/check_modes.sbatch`); the hand-coded mode was checked the same way earlier. No run needed retraining.
+
+**Figures** (`python -m fighting_fire_together.studies.figures`, written to `outputs/figures/communication/`; no training or evaluation, about 15 s):
+
+1. `1_learning_curves.png`: containment at the end of each curriculum stage, per algorithm and message mode.
+2. `2_containment.png`: the 100-episode re-evaluation on five scenarios, with seed dots and the random-movement level.
+3. `3_message_effect.png`: hand-coded and learned minus no messages, with 95% CIs, on the three-fire scenarios.
+4. `4_houses.png`: houses saved on the three-fire scenarios.
+5. `5_behaviour.png`: scouts idle, stale cells, fires attended, and extinguisher back-and-forth.
+6. `6_held_ablation.png`: the learned-message variants on MAPPO, between no messages and hand-coded.
+7. `7_message_probe.png`: the listener (shuffle) and speaker (information) tests.
+
 ## 5. Open work
 
 Done since the first version of this list: the meta-map and global-state critic (task 6; 4.10-4.13), IPPO vs MAPPO with 5 seeds and 100-episode evaluations (4.11, 4.20), division of labour measured on the true fire (4.14-4.15), scout search, house protection, realistic fire, fair house placement (4.16-4.19), the core comparison on the final environment (4.20), and the AI tool disclosure (`AI_USAGE.md`).
@@ -651,7 +772,7 @@ Done since the first version of this list: the meta-map and global-state critic 
 - **Unseen spread** is the largest remaining gap on the final environment (three fires at 0.08: 72% vs the oracle's 100%), then division of labour (attended 32% vs 45%).
 - **Stale remembered fire** (4.20): forgetting remembered fire once its cell goes stale would remove the 5-9% of reports that point at burnt-out fire; it changes the environment, so every final-environment run would need retraining.
 - **One shared network per role** (with an agent-id input: three times the experience per update for the extinguisher policy; the proposal's "one network per role").
-- **Learned messages** (the proposal's main experiment) and the message-shuffle test.
+- **Learned messages** (4.21): done, with the message-shuffle test and a speaker probe. Learned symbols do not help any algorithm. Next steps would change the training objective and so need every arm retrained: rewarding informative messages and listeners that respond to them (positive signalling and listening, Eccles et al., 2019).
 - **More seeds for 4.7-4.9** (2 seeds each, 20-episode evaluations): their smaller differences are not established.
 - **Smaller items:** a partially observing greedy baseline (the proposal's "greedy policy", distinct from the oracle); threshold-based curriculum promotion (2.12); spawn tiles kept away from ignition tiles (in 20-49% of evaluation episodes an extinguisher starts within 2 tiles of a fire, which flatters every arm's absolute numbers equally).
 
@@ -683,7 +804,15 @@ python -m fighting_fire_together.studies.reevaluation --run outputs/runs/300k/co
 python -m fighting_fire_together.studies.behaviour --run outputs/runs/300k/core-realistic/nearest_seed7
 python -m fighting_fire_together.studies.reevaluation --summarize 300k/core-realistic   # one study
 python -m fighting_fire_together.studies.behaviour --summarize cluster-study ippo-cluster-study   # several
-python -m fighting_fire_together.studies.videos   # 200k models; archived output: outputs/videos/archive/200k-old-fire/
+python -m fighting_fire_together.studies.videos   # 200k models; archived output: outputs/archive/videos-200k-old-fire/
+
+# Communication (4.21): the 9-arm study, the learned-message design studies, the probe, the figures
+python -m fighting_fire_together.studies.meta_map --study communication --arms mappo_learned --seeds 7 --no-summary
+#   also: message-vocab, message-held, message-held-variants (350k)
+python -m fighting_fire_together.studies.reevaluation --summarize 350k/communication
+python -m fighting_fire_together.studies.message_probe --run outputs/runs/350k/message-vocab/learned_16_seed7
+python -m fighting_fire_together.studies.message_probe --summarize outputs/runs/350k/message-probe RUN [RUN ...]
+python -m fighting_fire_together.studies.figures   # -> outputs/figures/communication/
 
 # Fire-dynamics calibration (4.18): one setting per job, then the summary
 python -m fighting_fire_together.studies.fire_dynamics --beta 0.95 --cooldown 15 \

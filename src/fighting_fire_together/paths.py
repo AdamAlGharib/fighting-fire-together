@@ -2,6 +2,10 @@
 
     outputs/runs/<budget>/<run>/        model.pt, training.json, plots, videos
     outputs/logs/<budget>/<run>.log     console output of the same run
+    outputs/figures/<study>/            report figures (studies/figures.py)
+    outputs/videos/                     GIFs (studies/videos.py)
+    outputs/archive/                    superseded outputs: removed options (runs, code patches),
+                                        old GIF sets
 
 A study keeps its runs together: ``outputs/runs/100k/jitter-study/<arm>_seed7``
 logs to ``outputs/logs/100k/jitter-study/<arm>_seed7.log``.
@@ -14,6 +18,8 @@ from pathlib import Path
 OUTPUTS = Path("outputs")
 RUNS = OUTPUTS / "runs"
 LOGS = OUTPUTS / "logs"
+FIGURES = OUTPUTS / "figures"
+VIDEOS = OUTPUTS / "videos"
 
 
 def budget_label(steps: int) -> str:

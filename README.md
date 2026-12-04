@@ -57,9 +57,9 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 
 The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
 
-## Planned comparisons
+## Communication comparison
 
-Compare IPPO, global-state MAPPO, and QMIX with no messages, hand-coded messages (fire-tile reports from the meta-map), and learned messages (symbols) on the final environment, with the same curriculum, training budget, shaping, and evaluation seeds. The learned channel's vocabulary (5 or more symbols) is chosen first in a pilot. The communication pilot runs the matrix on one short curriculum and adds a message-shuffle test.
+IPPO, global-state MAPPO, and QMIX were each trained with no messages, hand-coded messages (fire-tile reports from the meta-map), and learned messages (16 symbols) on the final environment, with the same curriculum, training budget (350k), shaping, and evaluation seeds (`--study communication`, report notes 4.21). Hand-coded reports help all three algorithms (MAPPO three fires 57% -> 91%); learned symbols help none (within ±9 points of no messages, none significant). A probe (`studies/message_probe.py`) shows why: the symbols say mostly where the scout is, not where the fire is. Figures: `python -m fighting_fire_together.studies.figures` (written to `outputs/figures/communication/`).
 
 ## Attribution
 
@@ -163,7 +163,7 @@ QMIX uses one scalar team reward. Combining role-specific shaping into that rewa
 
 ## Message modes
 
-On the meta-map (`variant="meta_map"`, `reports.py`), `message_mode` selects what the scouts send: `none` (`communication_enabled=False`), `hand-coded` (up to 3 remembered fire tiles nearest a scout, the default), or `learned` (each scout chooses one of `symbol_count` symbols, default 5, with no built-in meaning). On the command line: `--message-mode none|hand-coded|learned` (selects the meta-map with memory reports and a global state) and `--symbol-count`. With learned messages each extinguisher receives one one-hot vector per scout on the next step; an all-zero vector is an empty inbox, distinct from symbol 0. With `held_messages=True` (learned only), symbol 0 is silence and each extinguisher keeps every scout's last other symbol together with its age and the offset to where the scout was when it sent it, so a symbol can mean "fire near me" and outlasts one step; `studies/message_probe.py` measures whether symbols carry fire information and whether extinguishers use them. `sender_positions=False` drops the sender's position from held messages. With `pointing=True` (10 symbols) symbols 1-9 point at the centre of one of the 3 x 3 blocks of the scout's view, and the message carries that tile instead of the scout's position.
+On the meta-map (`variant="meta_map"`, `reports.py`), `message_mode` selects what the scouts send: `none` (`communication_enabled=False`), `hand-coded` (up to 3 remembered fire tiles nearest a scout, the default), or `learned` (each scout chooses one of `symbol_count` symbols, default 5, with no built-in meaning). On the command line: `--message-mode none|hand-coded|learned` (selects the meta-map with memory reports and a global state) and `--symbol-count`. With learned messages each extinguisher receives one one-hot vector per scout on the next step; an all-zero vector is an empty inbox, distinct from symbol 0. With `held_messages=True` (learned only), symbol 0 is silence and each extinguisher keeps every scout's last other symbol together with its age and the offset to where the scout was when it sent it, so a symbol can mean "fire near me" and outlasts one step; `studies/message_probe.py` measures whether symbols carry fire information and whether extinguishers use them. `sender_positions=False` drops the sender's position from held messages. With `pointing=True` (10 symbols) symbols 1-9 point at the centre of one of the 3 x 3 blocks of the scout's view, and the message carries that tile instead of the scout's position. These held-message options were design studies (report notes 4.21) and are off by default. Their gain came entirely from the sender's position, which the environment supplies and no other mode's actors observe, so the final learned arm uses plain symbols (`symbol_count=16`, `LEARNED_SYMBOLS` in `studies/meta_map.py`).
 
 On the meta-map the shared memory holds the team's knowledge (every agent's view) in every mode. With messages (hand-coded or learned) the scouts observe it, so they share one map; without messages nobody can tell anyone anything, so each scout observes a private memory of its own views. The training signals come from the shared memory in every mode: the scouts' search rewards, the coverage shaping targets, the critic's (or mixer's) global state, and the behaviour measures. So shaping and critic are identical across modes, and with hand-coded messages everything is exactly the earlier setup (checked bit for bit). Hand-coded and learned modes differ only in what the extinguishers receive. Position sharing (`closer_teammates`) needs coordinates, so it is zero with learned messages.
 
@@ -211,11 +211,14 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 | Module | Report notes | What it does |
 |---|---|---|
 | `jitter` | 4.8-4.9 | Training fixes on the old setup: wait-step mask, coverage weight, coordination; IPPO on the same arms |
-| `meta_map` | 4.10-4.20 | Registry of the size-21 studies (`--study`), in the order of the project: `cluster-study`, `ippo-cluster-study`, `work-splitting`, `scout-search`, `house-protection` (old fire), then `realistic-fire`, `house-clearance`, `core-realistic` (realistic fire) |
+| `meta_map` | 4.10-4.21 | Registry of the size-21 studies (`--study`), in the order of the project: `cluster-study`, `ippo-cluster-study`, `work-splitting`, `scout-search`, `house-protection` (old fire), then `realistic-fire`, `house-clearance`, `core-realistic`, `no-clusters`, `qmix-scouts`, `qmix-longer` (realistic fire), then the communication studies `message-vocab`, `message-held`, `message-held-variants`, `communication` |
 | `fire_dynamics` | 4.18 | Fire calibration: random, oracle, and a trained model over burn-out rates and re-ignition cooldowns |
 | `reevaluation` | 4.10-4.20 | What happened: final checkpoints on 100 fresh episodes per scenario, unseen spread rates, three fires at random tiles; containment and houses saved, paired differences with 95% CIs |
 | `behaviour` | 4.14-4.20 | How the team behaved, on the same episodes for every role: scouts (idling, wall time, re-scanning, map freshness, memory accuracy), extinguishers (fires attended, doubling up, back-and-forth), houses (losses by distance from the starting fire); references: random, oracle, greedy scout |
 | `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
+| `communication_pilot` | 4.21 | Short matched run of the message modes, with a message-shuffle test |
+| `message_probe` | 4.21 | Do learned symbols carry fire information (speaker), and do extinguishers use the messages (shuffle test)? |
+| `figures` | 4.21 | PNG figures of the communication study from the saved results: learning curves, containment, message effect, houses, behaviour, learned-message variants, probe |
 
 The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
 
@@ -237,6 +240,12 @@ outputs/
   runs/<budget>/<run>/          model.pt, training.json, training.png, videos, reeval.json, behaviour.json
   runs/<budget>/<study>/<run>/  runs that belong to one study, plus the study's summary
   logs/<budget>/<run>.log       console output of the matching run (same sub-path)
+  runs/<budget>/{reevaluation,behaviour}/  summaries across studies (summary.md, summary-<study>.md)
+  figures/communication/        PNG figures from studies/figures.py
+  videos/unseen/                GIFs from studies/videos.py
+  archive/                      superseded outputs, each with a README:
+    qmix-variants*/             QMIX options removed after testing (report notes 4.20): code patch, runs
+    videos-200k-old-fire/       GIFs of the 200k models on the old fire (report notes 4.11)
 ```
 
-`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`). The meta-map studies also write `runs/<budget>/reevaluation/` and `runs/<budget>/behaviour/` (`summary.md` for a multi-study summary, `summary-<study>.md` for a single study) and `videos/unseen/` (GIFs; the 200k old-fire set is archived in `videos/archive/200k-old-fire/`, see its README).
+`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`, `350k`, `450k`). Only small results are tracked in git (summaries, `reeval.json`, `behaviour.json`, `message_probe.json`, figures, archive READMEs and patches; see `.gitignore`); checkpoints, training logs and GIFs stay out.
