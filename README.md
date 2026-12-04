@@ -218,7 +218,9 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 | `videos` | 4.11 | GIFs of the best IPPO vs best MAPPO model on the unseen scenarios, episodes chosen by outcome |
 | `communication_pilot` | 4.21 | Short matched run of the message modes, with a message-shuffle test |
 | `message_probe` | 4.21 | Do learned symbols carry fire information (speaker), and do extinguishers use the messages (shuffle test)? |
-| `figures` | 4.21 | PNG figures of the communication study from the saved results: learning curves, containment, message effect, houses, behaviour, learned-message variants, probe |
+| `figures` | 4.21 | PNG figures of the communication study from the saved results: learning curves, containment, message effect, houses, behaviour, learned-message variants, probe, training time |
+| `seed_ranking` | 4.21 | Best and worst training seed of every arm of a study (containment averaged over every re-evaluation scenario); writes `<study>/seed_ranking.md` |
+| `side_by_side` | 4.21 | GIFs with the best IPPO, MAPPO and QMIX model side by side on the same episode of every re-evaluation scenario, panels aligned step by step; `--mode none|hand|learned` |
 
 The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
 
@@ -243,6 +245,7 @@ outputs/
   runs/<budget>/{reevaluation,behaviour}/  summaries across studies (summary.md, summary-<study>.md)
   figures/communication/        PNG figures from studies/figures.py
   videos/unseen/                GIFs from studies/videos.py
+  videos/side-by-side-<mode>/   GIFs from studies/side_by_side.py
   archive/                      superseded outputs, each with a README:
     qmix-variants*/             QMIX options removed after testing (report notes 4.20): code patch, runs
     videos-200k-old-fire/       GIFs of the 200k models on the old fire (report notes 4.11)

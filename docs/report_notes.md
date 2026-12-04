@@ -712,6 +712,22 @@ How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds
   - Hand-coded reports lead from the first stage for every algorithm.
   - Learned symbols track no messages throughout, so they are not a slower route to the same result within this budget.
 
+**Training cost** (wall-clock minutes per run from `training.json`; 350k environment steps on one CPU core, including the training-time evaluations; mean ± sd over 5 seeds; figure 8):
+
+| algorithm | no messages | hand-coded | learned | mean |
+|---|---|---|---|---|
+| IPPO | 76 ± 6 | 73 ± 9 | 67 ± 5 | 72 |
+| MAPPO (global critic) | 67 ± 1 | 61 ± 0.4 | 69 ± 4 | 66 |
+| QMIX (recurrent) | 95 ± 7 | 90 ± 3 | 81 ± 5 | 89 |
+
+- **Every arm got the same experience**, so these differences are the algorithms' own compute.
+- **QMIX costs about 1.3 times as much as the PPO methods.** It trains recurrent networks on whole episodes, with about 6,000 updates per run against PPO's 1,368 batched updates.
+- **The best method is also the cheapest.** MAPPO's critic on the global state adds little compute.
+- **Simulating the environment dominates** (about 6 ms per step, so 35-40 minutes of every run), which keeps the gaps modest.
+- **Messages have no consistent effect on cost.**
+- **Caveat:** runs landed on different nodes of a shared cluster, so differences under about 10% are within node-to-node variation.
+- The number of training episodes differs by arm (about 4,500 to 8,200) only because an episode ends once its fire is contained.
+
 **Why the learned symbols do not help (MAPPO; `studies/message_probe.py`, 100 episodes on three fires at fixed and at random tiles).**
 
 - **Speaker:** a scout's symbol carries 4-5% of the information about the region of the nearest known fire (4 × 4 regions; mutual information over the feature's entropy; chance 0.2%), against 16-17% about the scout's own region. So the symbols mostly say where the scout is, not where the fire is.
@@ -763,6 +779,9 @@ How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds
 5. `5_behaviour.png`: scouts idle, stale cells, fires attended, and extinguisher back-and-forth.
 6. `6_held_ablation.png`: the learned-message variants on MAPPO, between no messages and hand-coded.
 7. `7_message_probe.png`: the listener (shuffle) and speaker (information) tests.
+8. `8_training_time.png`: wall-clock training time per run, per algorithm and message mode.
+
+**Best and worst seeds** (`studies/seed_ranking.py`, `outputs/runs/350k/communication/seed_ranking.md`; score = containment averaged over all eight re-evaluation scenarios). The gap between an arm's best and worst seed is 4-30 points. It is largest for IPPO with hand-coded reports (seed 8: 73%, seed 7: 43%) and QMIX without messages (76% vs 52%), and small for MAPPO (6-13 points). The best seeds of the hand-coded arms (IPPO 8, MAPPO 11, QMIX 8) are the models in the side-by-side GIFs (`studies/side_by_side.py`, `outputs/videos/side-by-side-hand/`): for every re-evaluation scenario, the three play the same episodes, grouped by which algorithms contained the fire.
 
 ## 5. Open work
 
@@ -813,6 +832,8 @@ python -m fighting_fire_together.studies.reevaluation --summarize 350k/communica
 python -m fighting_fire_together.studies.message_probe --run outputs/runs/350k/message-vocab/learned_16_seed7
 python -m fighting_fire_together.studies.message_probe --summarize outputs/runs/350k/message-probe RUN [RUN ...]
 python -m fighting_fire_together.studies.figures   # -> outputs/figures/communication/
+python -m fighting_fire_together.studies.seed_ranking 350k/communication
+python -m fighting_fire_together.studies.side_by_side --mode hand   # -> outputs/videos/side-by-side-hand/
 
 # Fire-dynamics calibration (4.18): one setting per job, then the summary
 python -m fighting_fire_together.studies.fire_dynamics --beta 0.95 --cooldown 15 \

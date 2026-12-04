@@ -52,8 +52,10 @@ class GifRecorder:
             vmax=states[-1] + 0.5,
             interpolation="nearest",
         )
-        for x, y in env.building_positions:
-            ax.add_patch(Rectangle((x - 0.5, y - 0.5), 1, 1, fill=False, ec=INK, lw=2.5, zorder=2))
+        for building in env.buildings:  # One outline per house, around all its tiles.
+            xs, ys = [x for x, _ in building], [y for _, y in building]
+            ax.add_patch(Rectangle((min(xs) - 0.5, min(ys) - 0.5), max(xs) - min(xs) + 1,
+                                   max(ys) - min(ys) + 1, fill=False, ec=INK, lw=2.5, zorder=2))
         self.views = [
             ax.add_patch(
                 Rectangle((0, 0), 0, 0, fill=False, lw=1.2, ls="--", zorder=3, ec=SCOUT)
@@ -114,11 +116,11 @@ class GifRecorder:
                 symbol = report[: env.symbols]  # Held messages add age and sender position.
                 label = f"S{index}: {int(symbol.argmax())}" if symbol.any() else f"S{index}"
                 self.labels[index].set_text(label)
-        self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
+        self.header.set_text(f"{self.title}   scenario {self.scenario}   episode {self.seed}".strip())
         self.status.set_text(
             f"step {info['steps']}/{env.upstream.max_steps}   burning {info['burning_trees']}   "
             f"burnt {info['burnt_trees']}   buildings {info['buildings_saved']}/"
-            f"{len(env.building_positions)}   task reward {self.task_reward:.0f}"
+            f"{len(env.buildings)}   task reward {self.task_reward:.0f}"
         )
         self.canvas.draw()
         self.frames.append(np.asarray(self.canvas.buffer_rgba())[..., :3].copy())

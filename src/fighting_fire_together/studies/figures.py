@@ -14,6 +14,7 @@ nothing, so it is quick and can run anywhere the outputs are.
 5. behaviour: how scouts and extinguishers behave on three fires (studies/behaviour.py).
 6. held_ablation: the learned-message variants on MAPPO, against no messages and hand-coded.
 7. message_probe: do the extinguishers use the messages, and do learned symbols say where fire is.
+8. training_time: wall-clock training time per run (one CPU core, 350k environment steps).
 """
 
 from __future__ import annotations
@@ -363,9 +364,28 @@ def message_probe(output: Path) -> None:
     save(fig, output, "7_message_probe")
 
 
+def training_time(output: Path) -> None:
+    fig, ax = plt.subplots(figsize=(5.5, 3.4))
+    groups = [title for _, title in ALGORITHMS]
+    values = {(mode, name): [log["seconds"] / 60
+                             for log in load(arm(algorithm, mode), "training.json")]
+              for mode in MODES for algorithm, name in ALGORITHMS}
+    grouped(ax, groups, values)
+    ax.set_xticklabels(groups)
+    ax.set_ylabel("training time (minutes)")
+    mode_legend(fig)
+    note = ("350k environment steps on one CPU core of a shared cluster, including the "
+            "training-time evaluations;\nbar = mean of 5 seeds, dots = seeds. Differences under "
+            "about 10% are within node-to-node variation.")
+    fig.text(0.5, -0.06, note, ha="center", color=MUTED, fontsize=7)
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    save(fig, output, "8_training_time")
+
+
 PLOTS = {"learning_curves": learning_curves, "containment": containment,
          "message_effect": message_effect, "houses": houses, "behaviour": behaviour,
-         "held_ablation": held_ablation, "message_probe": message_probe}
+         "held_ablation": held_ablation, "message_probe": message_probe,
+         "training_time": training_time}
 
 
 def main(argv=None) -> None:

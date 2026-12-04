@@ -22,7 +22,7 @@ def fake_run(folder, seed, probe):
     write(folder / "behaviour.json", {"results": {s: {
         "idle": share, "stale_cells": 100 * share, "attended": share, "backtrack": share}
         for s in BEHAVIOUR}})
-    write(folder / "training.json", {"evaluations": [
+    write(folder / "training.json", {"seconds": 3600 * share, "evaluations": [
         {"step": step, "results": {s: {"contained_fraction": share} for s in SCENARIOS[:4]}}
         for step in (87_500, 175_000, 262_500, 350_000)]})
     if probe:
@@ -49,7 +49,7 @@ def test_every_figure_is_drawn_from_the_saved_results(results):
     figures.main(["--output", str(output)])
     assert sorted(p.name for p in output.glob("*.png")) == [
         "1_learning_curves.png", "2_containment.png", "3_message_effect.png", "4_houses.png",
-        "5_behaviour.png", "6_held_ablation.png", "7_message_probe.png"]
+        "5_behaviour.png", "6_held_ablation.png", "7_message_probe.png", "8_training_time.png"]
 
 
 def test_scenario_names():
