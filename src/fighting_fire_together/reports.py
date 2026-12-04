@@ -18,7 +18,13 @@ Message modes (``message_mode``, the communication study):
   scout's last other symbol, with its age (steps / ``max_steps``, at most 1) and the offset from
   the extinguisher to where the scout was when it sent it, as a radio call carries the caller's
   location. A symbol can then mean "fire near me", and it is not lost after one step (the actors
-  have no memory). The symbols still have no built-in meaning.
+  have no memory). The symbols still have no built-in meaning. ``sender_positions=False`` leaves
+  out the sender's position (held messages then carry symbol and age only). With ``pointing``
+  (held messages, 10 symbols) a symbol points instead of naming: symbol k = 1..9 points at the
+  centre of block k of the scout's view split into 3 x 3 blocks of 3 x 3 tiles (row by row from
+  the top left), and the message carries that tile instead of the scout's position. When and
+  where to point is learned; the geometry is built in, as for a gesture (Mordatch & Abbeel, 2018:
+  agents point when they have no language).
 - ``"none"`` (``communication_enabled=False``): no messages, and no shared map either: each scout
   observes a private memory of what it has seen itself.
 
@@ -55,6 +61,7 @@ from .env import BURNING, BURNT, FightingFireTogetherEnv
 
 REPORT_SOURCES = ("view", "memory")
 MESSAGE_MODES = ("none", "hand-coded", "learned")
+POINTS = 9  # Pointing: 3 x 3 blocks of the scout's view.
 
 
 def cells_of(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -76,6 +83,8 @@ class MetaMapEnv(FightingFireTogetherEnv):
         message_mode: str | None = None,
         symbol_count: int = 5,
         held_messages: bool = False,
+        sender_positions: bool = True,
+        pointing: bool = False,
         **kwargs: Any,
     ) -> None:
         if report_source not in REPORT_SOURCES:
@@ -95,6 +104,10 @@ class MetaMapEnv(FightingFireTogetherEnv):
             raise ValueError("threat_reports needs coordinate reports, not learned symbols")
         if held_messages and message_mode != "learned":
             raise ValueError("held_messages applies to learned messages")
+        if not sender_positions and not held_messages:
+            raise ValueError("sender_positions applies to held messages")
+        if pointing and not (held_messages and sender_positions and symbol_count == POINTS + 1):
+            raise ValueError(f"pointing needs held messages with positions and {POINTS + 1} symbols")
         self.report_source = report_source
         self.report_slots = report_slots
         self.global_critic_state = global_critic_state
@@ -102,6 +115,8 @@ class MetaMapEnv(FightingFireTogetherEnv):
         self.message_mode = message_mode
         self.symbols = symbol_count if message_mode == "learned" else 0
         self.held_messages = held_messages
+        self.sender_positions = sender_positions
+        self.pointing = pointing
         super().__init__(**kwargs)
 
         # The shared memory is the team's knowledge in every mode (every agent's view; with
@@ -114,8 +129,9 @@ class MetaMapEnv(FightingFireTogetherEnv):
         self._critic_reports = np.zeros((report_slots, 3), dtype=np.int64)
 
         learned = message_mode == "learned"
-        if held_messages:  # Per scout: one-hot symbol, age, sender (x, y) when sent.
-            self.messages = np.zeros((self.scout_count, self.symbols + 3), dtype=np.float32)
+        if held_messages:  # Per scout: one-hot symbol, age[, sender (x, y) when sent].
+            width = self.symbols + (3 if sender_positions else 1)
+            self.messages = np.zeros((self.scout_count, width), dtype=np.float32)
         else:
             self.messages = np.zeros(
                 (self.scout_count, self.symbols) if learned else (report_slots, 3), dtype=np.int64
@@ -223,8 +239,19 @@ class MetaMapEnv(FightingFireTogetherEnv):
                 row = held[int(key)]
                 row[:] = 0
                 row[int(symbol)] = 1
-                row[self.symbols + 1 :] = self.agent_position(int(key))
+                if self.sender_positions:
+                    row[self.symbols + 1 :] = self.message_tile(int(key), int(symbol))
         return held
+
+    def message_tile(self, scout: int, symbol: int) -> tuple[int, int]:
+        """Where a message is about: the scout's tile, or with ``pointing`` the tile it points at."""
+        x, y = self.agent_position(scout)
+        if not self.pointing:
+            return x, y
+        step = (2 * self.scout_view_radius + 1) // 3  # Block size: 3 for the 9 x 9 view.
+        row, col = divmod(symbol - 1, 3)
+        last = self.size - 2
+        return (min(last, max(1, x + (col - 1) * step)), min(last, max(1, y + (row - 1) * step)))
 
     def reported_fire_positions(self) -> set[tuple[int, int]]:
         return set() if self.message_mode == "learned" else super().reported_fire_positions()
@@ -232,6 +259,8 @@ class MetaMapEnv(FightingFireTogetherEnv):
     def encode_reports(self, messages: np.ndarray, position: np.ndarray) -> np.ndarray:
         if self.held_messages:  # Symbol, age, and the sender's offset from this agent.
             encoded = messages.astype(np.float32)  # A copy.
+            if not self.sender_positions:
+                return encoded
             heard = encoded[:, : self.symbols].any(axis=1, keepdims=True)
             offset = (encoded[:, self.symbols + 1 :] - position) / (self.size - 1)
             encoded[:, self.symbols + 1 :] = np.where(heard, offset, 0.0)

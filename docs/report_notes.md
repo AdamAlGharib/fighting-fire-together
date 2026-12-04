@@ -435,6 +435,8 @@ Setup (`--study cluster-study`): map size 21 with a 150-step limit (with 100 ste
 
 IPPO (local critics only): `ippo_nearest`, `ippo_memory` (`--study ippo-cluster-study`). **Old-fire result:** with one-tile reports IPPO and MAPPO tied (as in 4.9); with memory reports IPPO became unstable: two seeds learned as well as MAPPO, two collapsed late, one never learned (three fires 16 ± 19%). **Final check: 4.20**: IPPO no longer collapses but gains little from memory reports; the large gain needs the centralized global critic.
 
+**GIFs (archived, old fire).** The best IPPO seed vs the best MAPPO seed (`studies/videos.py`) on the unseen scenarios: `outputs/videos/archive/200k-old-fire/` (README: models, outcome counts, what the clips show, caveats; on the cluster only, as `outputs/` is not in git). When only one of them contained the fire, it was MAPPO about three times as often (14 vs 5, 7 vs 1, 19 vs 7 episodes). They predate the realistic fire, the house clearance, the removal of clusters and the 350k budget, so they illustrate 4.10-4.11 only.
+
 ### 4.12-4.14 Analyses whose code was removed
 
 Reproducible from commit 50d7ad3 (`--study source-study | critic-ablation | intent-study`); not re-run on the final environment.
@@ -681,7 +683,7 @@ python -m fighting_fire_together.studies.reevaluation --run outputs/runs/300k/co
 python -m fighting_fire_together.studies.behaviour --run outputs/runs/300k/core-realistic/nearest_seed7
 python -m fighting_fire_together.studies.reevaluation --summarize 300k/core-realistic   # one study
 python -m fighting_fire_together.studies.behaviour --summarize cluster-study ippo-cluster-study   # several
-python -m fighting_fire_together.studies.videos
+python -m fighting_fire_together.studies.videos   # 200k models; archived output: outputs/videos/archive/200k-old-fire/
 
 # Fire-dynamics calibration (4.18): one setting per job, then the summary
 python -m fighting_fire_together.studies.fire_dynamics --beta 0.95 --cooldown 15 \

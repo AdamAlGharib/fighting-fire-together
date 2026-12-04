@@ -42,6 +42,10 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
     extinguishers keep each scout's last message with its age and the sender's position
     (reports.py ``held_messages``); MAPPO with the global critic, 350k; against message-vocab's
     learned_16 and no-clusters' memory_critic
+- message-held-variants: one change each from learned_16_held: held_no_position (no sender
+    position), held_two_symbols (speak or stay silent: does the vocabulary matter?), held_pointing
+    (a symbol points at a block of the scout's view; Mordatch & Abbeel, 2018); MAPPO with the
+    global critic, 350k
 - communication: the final comparison, IPPO / MAPPO with the global critic / QMIX x no messages /
     hand-coded (memory tile reports) / learned symbols (LEARNED_SYMBOLS), 350k; only the message
     mode differs (shaping and critic state are the same in every mode, reports.py)
@@ -251,6 +255,17 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
         # Learned messages that can say "fire near me" and outlast one step (see the docstring).
         "learned_16_held": ("mappo_global", {**FINAL_SETUP, **MESSAGES["learned"],
                                              "held_messages": True}, CURRICULUM_350K),
+    },
+    "message-held-variants": {
+        # One change each from message-held's learned_16_held (the control), trained together:
+        # two ablations of what held messages add, and pointing (reports.py).
+        **{f"held_{name}": ("mappo_global", {**FINAL_SETUP, **MESSAGES["learned"],
+                                             "held_messages": True, **change}, CURRICULUM_350K)
+           for name, change in (
+               ("no_position", {"sender_positions": False}),
+               ("two_symbols", {"symbol_count": 2}),
+               ("pointing", {"symbol_count": 10, "pointing": True}),
+           )},
     },
     "communication": {
         # The final comparison: 3 algorithms x 3 message modes on FINAL_SETUP. IPPO ignores the

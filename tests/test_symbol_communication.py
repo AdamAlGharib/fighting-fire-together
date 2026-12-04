@@ -240,3 +240,46 @@ def test_held_messages_train_and_reload(tmp_path):
             assert env.observation_space.contains(obs)
     finally:
         env.close()
+
+
+def test_held_messages_without_sender_positions():
+    env = make_env(**WORLD, message_mode="learned", symbol_count=16, held_messages=True,
+                   sender_positions=False, fire_stage="1")
+    try:
+        env.reset(seed=7)
+        after, *_ = env.step(env.policy_action({"0": 5, "1": 0, "2": STILL, "3": STILL}))
+        assert env.observation_space.contains(after)
+        inbox = after["2"]["messages"]
+        assert inbox.shape == (2, 17)  # Symbol and age only.
+        assert inbox[0, 5] == 1 and inbox[0].sum() == 1 and not inbox[1].any()
+        position = after["2"]["position"].astype(np.float32)
+        np.testing.assert_array_equal(env.encode_reports(inbox, position), inbox)
+    finally:
+        env.close()
+    with pytest.raises(ValueError):
+        make_env(**WORLD, message_mode="learned", sender_positions=False)
+
+
+
+def test_pointing_messages_carry_the_pointed_tile():
+    env = make_env(**{**WORLD, "size": 21}, message_mode="learned", symbol_count=10,
+                   held_messages=True, pointing=True, fire_stage="1")
+    try:
+        env.reset(seed=7)
+        env.upstream.agents[0].pos = np.asarray((10, 10))
+        env.upstream.agents[1].pos = np.asarray((2, 2))
+        still = {"2": STILL, "3": STILL}
+        # Scout 0 points at the top-left block, scout 1 (near the corner) at the bottom-right one.
+        after, *_ = env.step(env.policy_action({"0": 10 * STILL + 1, "1": 10 * STILL + 9, **still}))
+        assert env.observation_space.contains(after)
+        inbox = after["2"]["messages"]
+        np.testing.assert_array_equal(inbox[0, 11:], [7, 7])
+        np.testing.assert_array_equal(inbox[1, 11:], [5, 5])
+        assert env.message_tile(0, 5) == (10, 10)  # The centre block is the scout's own tile.
+        assert env.message_tile(1, 1) == (1, 1)  # Clipped to the interior.
+    finally:
+        env.close()
+    for bad in ({"symbol_count": 16}, {"held_messages": False}, {"sender_positions": False}):
+        with pytest.raises(ValueError):
+            make_env(**WORLD, **{"message_mode": "learned", "symbol_count": 10,
+                                 "held_messages": True, "pointing": True, **bad})
