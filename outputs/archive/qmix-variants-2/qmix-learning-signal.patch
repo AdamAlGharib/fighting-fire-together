@@ -1,0 +1,601 @@
+diff --git a/src/fighting_fire_together/policies.py b/src/fighting_fire_together/policies.py
+index 97c64e9..58924fc 100644
+--- a/src/fighting_fire_together/policies.py
++++ b/src/fighting_fire_together/policies.py
+@@ -78,10 +78,15 @@ class QMIXPolicy:
+ 
+     def __init__(self, learner: QMIXLearner):
+         self.learner = learner
+-        
++        self.hidden = None  # Recurrent QMIX: this policy's own hidden state, reset per episode.
++
+     def moves(self, env, observations):
+         states = encode_observations(env, observations)
+-        return self.learner.select_actions(states, epsilon = 0.0)
++        if not self.learner.recurrent:
++            return self.learner.select_actions(states, epsilon = 0.0)
++        if self.hidden is None or env.upstream.step_count == 0:
++            self.hidden = self.learner.initial_hidden()
++        return self.learner.select_actions(states, 0.0, self.hidden)
+ 
+ 
+ def trained_policy(learner: PPOLearner | QMIXLearner, saved: dict) -> Policy:
+diff --git a/src/fighting_fire_together/qmix.py b/src/fighting_fire_together/qmix.py
+index 9dcc1bb..1efd9ce 100644
+--- a/src/fighting_fire_together/qmix.py
++++ b/src/fighting_fire_together/qmix.py
+@@ -26,6 +26,16 @@ class QMIXConfig:
+     # change (the first implementation): with curriculum replay that skipped about half of all updates
+     # and contained 13 points fewer three-fire episodes (report notes 4.20).
+     keep_buffer: bool = True
++    # Learning-signal options (all off by default), report notes 4.20:
++    # n_step: targets from n-step discounted returns (1 = one-step TD as in standard QMIX).
++    n_step: int = 1
++    # double_q: the online agent networks choose the next actions, the target networks value them.
++    double_q: bool = False
++    # shaping_scale: team reward = task reward + shaping_scale x the agents' mean shaping terms.
++    shaping_scale: float = 0.0
++    # recurrent: GRU agent networks trained on whole episodes, one update per episode on batch_size
++    # sampled episodes (as in the original QMIX); buffer_capacity still counts transitions.
++    recurrent: bool = False
+ 
+     def __post_init__(self):
+         if not 0.0 <= self.gamma <= 1.0:
+@@ -34,6 +44,9 @@ class QMIXConfig:
+         if not 0.0 < self.learning_rate < float("inf"):
+             raise ValueError("learning_rate must be positive and finite")
+ 
++        if not 0.0 <= self.shaping_scale < float("inf"):
++            raise ValueError("shaping_scale must be nonnegative and finite")
++
+         if not 0.0 < self.max_grad_norm < float("inf"):
+             raise ValueError("max_grad_norm must be positive and finite")
+ 
+@@ -46,6 +59,7 @@ class QMIXConfig:
+             "train_every",
+             "target_update_interval",
+             "epsilon_decay_steps",
++            "n_step",
+         )
+ 
+         for name in positive_integer_fields:
+@@ -79,6 +93,9 @@ class AgentQNetwork(nn.Module):
+         return self.network(observation)
+ 
+ class QMIXLearner(nn.Module):
++    network_class = AgentQNetwork
++    recurrent = False
++
+     def __init__(self, observation_sizes: dict[str, int], action_counts: dict[str, int], hidden_size=64, config: QMIXConfig | None = None,):
+         super().__init__()
+ 
+@@ -90,7 +107,7 @@ class QMIXLearner(nn.Module):
+         self.global_state = GLOBAL_STATE in observation_sizes
+         self.action_counts = action_counts
+         self.agent_networks = nn.ModuleDict({
+-            key: AgentQNetwork(
++            key: self.network_class(
+                 observation_sizes[key],
+                 action_counts[key],
+                 self.config.hidden_size,
+@@ -195,6 +212,13 @@ class QMIXLearner(nn.Module):
+             dtype = torch.float32,
+         )
+ 
++        # Discount of each transition's bootstrap value (gamma^n for an n-step return); NaN where the
++        # transition does not carry one (one-step, filled with gamma in calculate_targets).
++        discounts = torch.tensor(
++            [transition.get("discount", float("nan")) for transition in transitions],
++            dtype = torch.float32,
++        )
++
+         if self.global_state:
+             central_states, next_central_states = (
+                 torch.stack([transition[part][GLOBAL_STATE] for transition in transitions])
+@@ -210,6 +234,7 @@ class QMIXLearner(nn.Module):
+             "rewards": rewards,
+             "next_states": next_states,
+             "dones": dones,
++            "discounts": discounts,
+             "central_states": central_states,
+             "next_central_states": next_central_states,
+         }
+@@ -245,8 +270,12 @@ class QMIXLearner(nn.Module):
+             if not valid.any(dim = 1).all():
+                 raise ValueError(f"No valid next actions for agent {key}")
+ 
+-            masked_q_values = next_q_values.masked_fill(~valid, float("-inf"))
+-            best_next_q = masked_q_values.max(dim = 1).values
++            if self.config.double_q:  # Online networks choose, target networks value.
++                online_q = self.agent_networks[key](next_observations).masked_fill(~valid, float("-inf"))
++                best_next_q = next_q_values.gather(1, online_q.argmax(dim = 1, keepdim = True)).squeeze(1)
++            else:
++                masked_q_values = next_q_values.masked_fill(~valid, float("-inf"))
++                best_next_q = masked_q_values.max(dim = 1).values
+ 
+             next_selected_qs.append(best_next_q)
+ 
+@@ -258,7 +287,7 @@ class QMIXLearner(nn.Module):
+ 
+         targets = (
+             batch["rewards"]
+-            + gamma * (1 - batch["dones"]) * next_team_q
++            + torch.nan_to_num(batch["discounts"], nan = gamma) * (1 - batch["dones"]) * next_team_q
+         )
+         return targets
+ 
+@@ -340,7 +369,7 @@ class ReplayBuffer:
+     def __len__(self):
+         return len(self.transitions)
+ 
+-    def add(self, states, actions, reward, next_states, done):
++    def add(self, states, actions, reward, next_states, done, discount = None):
+         transition = {
+             "states": {
+                 key: value.detach().cpu().clone()
+@@ -354,10 +383,180 @@ class ReplayBuffer:
+             },
+             "done": bool(done),
+         }
++        if discount is not None:  # Bootstrap discount of an n-step transition.
++            transition["discount"] = float(discount)
+         self.transitions.append(transition)
+ 
+     def sample(self, batch_size):
+         if not 1 <= batch_size <= len(self):
+             raise ValueError("batch_size must be between 1 and the buffer size")
+ 
+-        return random.sample(list(self.transitions), batch_size)
+\ No newline at end of file
++        return random.sample(list(self.transitions), batch_size)
++
++
++class NStepWriter:
++    """Turns one episode's steps into n-step transitions: a step enters the buffer once the next n
++    rewards are known (or the episode ends), with their discounted sum and gamma^k as the discount of
++    the bootstrap value k steps later. With n = 1 these are ordinary one-step transitions."""
++
++    def __init__(self, n: int, gamma: float):
++        self.n, self.gamma = n, gamma
++        self.pending = deque()
++
++    def add(self, buffer, states, actions, reward, next_states, ended):
++        self.pending.append((states, actions, reward))
++        while len(self.pending) == self.n or (ended and self.pending):
++            start_states, start_actions, _ = self.pending[0]
++            ret = sum(self.gamma ** k * r for k, (_, _, r) in enumerate(self.pending))
++            buffer.add(start_states, start_actions, ret, next_states, ended,
++                       discount = self.gamma ** len(self.pending))
++            self.pending.popleft()
++            if not ended:
++                break
++
++
++class RecurrentAgentQNetwork(nn.Module):
++    """Agent Q-network with a GRU layer, as in the original QMIX: Q-values depend on the episode so far."""
++
++    def __init__(self, observation_size: int, action_count: int, hidden_size = 64):
++        super().__init__()
++        self.hidden_size = hidden_size
++        self.encoder = nn.Sequential(nn.Linear(observation_size, hidden_size), nn.ReLU())
++        self.gru = nn.GRUCell(hidden_size, hidden_size)
++        self.head = nn.Linear(hidden_size, action_count)
++
++    def forward(self, observation, hidden):
++        hidden = self.gru(self.encoder(observation), hidden)
++        return self.head(hidden), hidden
++
++
++class RecurrentQMIXLearner(QMIXLearner):
++    """QMIX with recurrent agent networks, trained on whole episodes (``QMIXConfig.recurrent``)."""
++
++    network_class = RecurrentAgentQNetwork
++    recurrent = True
++
++    def initial_hidden(self, batch: int = 1) -> dict[str, torch.Tensor]:
++        return {key: torch.zeros(batch, self.config.hidden_size) for key in self.agent_keys}
++
++    @torch.no_grad()
++    def select_actions(self, states, epsilon, hidden = None):
++        """Like QMIXLearner.select_actions; ``hidden`` (from ``initial_hidden``) is advanced in place
++        every step, whichever action is taken, so it summarizes the episode so far."""
++        if not 0.0 <= epsilon <= 1.0:
++            raise ValueError("epsilon must be between 0 and 1")
++        if hidden is None:
++            raise ValueError("recurrent QMIX needs the agents' hidden state")
++        actions = {}
++        for key in self.agent_keys:
++            observation = states[key]
++            valid = observation[-self.action_counts[key]:] > 0.5
++            q_values, hidden[key] = self.agent_networks[key](observation.unsqueeze(0), hidden[key])
++            if random.random() < epsilon:
++                actions[key] = random.choice(torch.where(valid)[0].tolist())
++            else:
++                actions[key] = q_values[0].masked_fill(~valid, float("-inf")).argmax().item()
++        return actions
++
++    def _sequences(self, episodes):
++        """Padded tensors over B episodes: observations and central states for steps 0..T (the last
++        is each episode's final next state), actions, rewards, dones and a validity mask for 0..T-1."""
++        lengths = [len(episode) for episode in episodes]
++        steps = max(lengths)
++        batch = len(episodes)
++
++        def observations(key):
++            out = None
++            for b, episode in enumerate(episodes):
++                rows = [step["states"][key] for step in episode] + [episode[-1]["next_states"][key]]
++                stacked = torch.stack(rows)
++                if out is None:
++                    out = torch.zeros(batch, steps + 1, stacked.shape[1])
++                out[b, : len(rows)] = stacked
++            return out
++
++        obs = {key: observations(key) for key in self.agent_keys}
++        central = (observations(GLOBAL_STATE) if self.global_state
++                   else torch.cat([obs[key] for key in self.agent_keys], dim = 2))
++        actions = {key: torch.zeros(batch, steps, dtype = torch.long) for key in self.agent_keys}
++        rewards, dones, mask = (torch.zeros(batch, steps) for _ in range(3))
++        for b, episode in enumerate(episodes):
++            for t, step in enumerate(episode):
++                for key in self.agent_keys:
++                    actions[key][b, t] = step["actions"][key]
++                rewards[b, t] = step["reward"]
++                dones[b, t] = float(step["done"])
++                mask[b, t] = 1.0
++        return obs, central, actions, rewards, dones, mask
++
++    def _unroll(self, networks, obs):
++        """Q-values [B, T+1, actions] per agent, from a zero hidden state at each episode's start."""
++        out = {}
++        for key in self.agent_keys:
++            hidden = torch.zeros(obs[key].shape[0], self.config.hidden_size)
++            qs = []
++            for t in range(obs[key].shape[1]):
++                q, hidden = networks[key](obs[key][:, t], hidden)
++                qs.append(q)
++            out[key] = torch.stack(qs, dim = 1)
++        return out
++
++    def update_episodes(self, episodes, gamma = None):
++        gamma = self.config.gamma if gamma is None else gamma
++        obs, central, actions, rewards, dones, mask = self._sequences(episodes)
++        batch, steps = rewards.shape
++        online = self._unroll(self.agent_networks, obs)
++        chosen = torch.stack([online[key][:, :-1].gather(2, actions[key].unsqueeze(2)).squeeze(2)
++                              for key in self.agent_keys], dim = 2)  # [B, T, agents]
++        predicted = self.mixer(chosen.reshape(batch * steps, -1),
++                               central[:, :-1].reshape(batch * steps, -1)).reshape(batch, steps)
++        with torch.no_grad():
++            target = self._unroll(self.target_agent_networks, obs)
++            best = []
++            for key in self.agent_keys:
++                valid = obs[key][:, 1:, -self.action_counts[key]:] > 0.5
++                if self.config.double_q:
++                    choice = online[key][:, 1:].detach().masked_fill(~valid, float("-inf")).argmax(2, keepdim = True)
++                    value = target[key][:, 1:].gather(2, choice).squeeze(2)
++                else:
++                    value = target[key][:, 1:].masked_fill(~valid, float("-inf")).max(2).values
++                best.append(torch.where(valid.any(2), value, torch.zeros_like(value)))  # Padding: 0.
++            next_team = self.target_mixer(torch.stack(best, dim = 2).reshape(batch * steps, -1),
++                                          central[:, 1:].reshape(batch * steps, -1)).reshape(batch, steps)
++            targets = rewards + gamma * (1 - dones) * next_team
++        td_error = (predicted - targets) * mask
++        loss = td_error.square().sum() / mask.sum()
++        if not torch.isfinite(loss):
++            raise FloatingPointError("Non-finite QMIX loss")
++        self.optimizer.zero_grad()
++        loss.backward()
++        nn.utils.clip_grad_norm_(self.online_parameters, self.config.max_grad_norm)
++        self.optimizer.step()
++        return {"loss": loss.item(), "mean_q": (predicted * mask).sum().item() / mask.sum().item(),
++                "mean_target": (targets * mask).sum().item() / mask.sum().item(),
++                "mean_abs_td_error": td_error.abs().sum().item() / mask.sum().item()}
++
++
++class EpisodeBuffer:
++    """Whole episodes for recurrent QMIX; the oldest are dropped beyond ``capacity`` transitions."""
++
++    def __init__(self, capacity: int):
++        self.capacity, self.episodes, self.transitions = capacity, deque(), 0
++
++    def __len__(self):
++        return len(self.episodes)
++
++    def add(self, episode: list[dict]):
++        self.episodes.append(episode)
++        self.transitions += len(episode)
++        while self.transitions > self.capacity and len(self.episodes) > 1:
++            self.transitions -= len(self.episodes.popleft())
++
++    def sample(self, count: int):
++        return random.sample(list(self.episodes), count)
++
++
++def make_learner(observation_sizes, action_counts, config: QMIXConfig) -> QMIXLearner:
++    """QMIX learner for a config: recurrent agent networks or feed-forward ones."""
++    cls = RecurrentQMIXLearner if config.recurrent else QMIXLearner
++    return cls(observation_sizes, action_counts, config = config)
+diff --git a/src/fighting_fire_together/studies/meta_map.py b/src/fighting_fire_together/studies/meta_map.py
+index 7239ccf..380d61a 100644
+--- a/src/fighting_fire_together/studies/meta_map.py
++++ b/src/fighting_fire_together/studies/meta_map.py
+@@ -25,7 +25,9 @@ Realistic fire (4.18-4.20; beta 0.95, 15-step cooldown):
+ - core-realistic (4.20): the 4.10-4.11 comparison on FINAL_ENV: nearest, memory, ippo_nearest,
+     ippo_memory, memory_critic (links to house-clearance's control), qmix (QMIX, mixer on the global
+     state), qmix_clear (QMIX's first implementation, buffer cleared at scenario changes), and on it
+-    qmix_buffer, qmix_epsilon, qmix_target (one training setting each)
++    qmix_buffer, qmix_epsilon, qmix_target (one training setting each); on qmix: qmix_nstep5,
++    qmix_nstep10 (n-step returns), qmix_shaping (0.1 x shaping in the team reward), qmix_double,
++    qmix_rnn (recurrent agent networks)
+ 
+ An arm may bring its own curriculum (and so its own budget, the folder under runs/); all arms
+ of a study share one budget.
+@@ -103,6 +105,7 @@ FINAL_SETUP = {**MEMORY_CRITIC, **FINAL_ENV}
+ # QMIX settings tested against the default (buffer 2000, exploration decays over 10k steps, target
+ # sync every 50 updates). A 20k buffer needs about 6 GB at map size 21 (request 12 GB).
+ QMIX_CLEAR = {"keep_buffer": False}
++QMIX_RNN = {"recurrent": True, "batch_size": 4, "buffer_capacity": 5000}
+ QMIX_BUFFER = {"buffer_capacity": 20_000}
+ QMIX_EPSILON = {"epsilon_decay_steps": 150_000}
+ QMIX_TARGET = {"target_update_interval": 200}
+@@ -186,6 +189,14 @@ STUDIES = {  # study -> arm -> (algorithm, environment options on top of SETTING
+         "qmix_buffer": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_BUFFER}}, CURRICULUM_300K),
+         "qmix_epsilon": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_EPSILON}}, CURRICULUM_300K),
+         "qmix_target": ("qmix", {**FINAL_SETUP, "qmix": {**QMIX_CLEAR, **QMIX_TARGET}}, CURRICULUM_300K),
++        # Learning signal, one change each on qmix, in priority order: n-step returns, a small share
++        # of the shaping terms in the team reward, double-Q targets.
++        "qmix_nstep5": ("qmix", {**FINAL_SETUP, "qmix": {"n_step": 5}}, CURRICULUM_300K),
++        "qmix_nstep10": ("qmix", {**FINAL_SETUP, "qmix": {"n_step": 10}}, CURRICULUM_300K),
++        "qmix_shaping": ("qmix", {**FINAL_SETUP, "qmix": {"shaping_scale": 0.1}}, CURRICULUM_300K),
++        "qmix_double": ("qmix", {**FINAL_SETUP, "qmix": {"double_q": True}}, CURRICULUM_300K),
++        # Recurrent agent networks trained on whole episodes (4 per update, ~1.8 h and ~2 GB per run).
++        "qmix_rnn": ("qmix", {**FINAL_SETUP, "qmix": QMIX_RNN}, CURRICULUM_300K),
+     },
+ }
+ CURRICULUM_STAGES = parse_curriculum(CURRICULUM)
+diff --git a/src/fighting_fire_together/studies/reevaluation.py b/src/fighting_fire_together/studies/reevaluation.py
+index ca2013e..330c287 100644
+--- a/src/fighting_fire_together/studies/reevaluation.py
++++ b/src/fighting_fire_together/studies/reevaluation.py
+@@ -53,6 +53,8 @@ PAIRS = [
+     # QMIX (4.20): against the PPO setups, and its tuning against the first implementation.
+     ("memory_critic", "qmix"), ("qmix", "ippo_memory"), ("qmix", "memory"), ("qmix", "qmix_clear"),
+     ("qmix_buffer", "qmix_clear"), ("qmix_epsilon", "qmix_clear"), ("qmix_target", "qmix_clear"),
++    ("qmix_nstep5", "qmix"), ("qmix_nstep10", "qmix"), ("qmix_shaping", "qmix"), ("qmix_double", "qmix"),
++    ("memory_critic", "qmix_nstep10"), ("qmix_rnn", "qmix"),
+     # Work splitting (4.15).
+     ("rebalanced", "memory_critic"),
+     # Scout search (4.16): each scout fix against the control.
+diff --git a/src/fighting_fire_together/training.py b/src/fighting_fire_together/training.py
+index c23ad4a..50fc217 100644
+--- a/src/fighting_fire_together/training.py
++++ b/src/fighting_fire_together/training.py
+@@ -17,7 +17,7 @@ from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
+ from .paths import log_file
+ from .policies import LearnedPolicy, QMIXPolicy
+ from .ppo import PPOConfig, PPOLearner, encode_observations
+-from .qmix import QMIXLearner, QMIXConfig, ReplayBuffer
++from .qmix import EpisodeBuffer, NStepWriter, QMIXConfig, QMIXLearner, ReplayBuffer, make_learner
+ 
+ PROTOCOL = "global_fire_coordinates_v1"
+ ALGORITHMS = PPOLearner.registry
+@@ -305,13 +305,13 @@ def train_qmix(
+             if key != GLOBAL_STATE
+         }
+ 
+-        learner = QMIXLearner(
+-            observation_sizes,
+-            action_counts,
+-            config=config,
+-        )
++        learner = make_learner(observation_sizes, action_counts, config)
+         policy = QMIXPolicy(learner)
+-        buffer = ReplayBuffer(config.buffer_capacity)
++        new_buffer = (lambda: EpisodeBuffer(config.buffer_capacity)) if learner.recurrent else (
++            lambda: ReplayBuffer(config.buffer_capacity))
++        buffer = new_buffer()
++        hidden = learner.initial_hidden() if learner.recurrent else None
++        episode_steps = []  # Recurrent QMIX: the current episode, stored whole when it ends.
+ 
+         episodes, updates, evaluations = [], [], []
+         totals = EpisodeTotals()
+@@ -320,6 +320,7 @@ def train_qmix(
+         step = 0
+         update_count = 0
+         steps_since_buffer_reset = 0
++        writer = NStepWriter(config.n_step, config.gamma)
+ 
+         playing = curriculum[0].scenario
+         replay_rng = np.random.default_rng(seed)
+@@ -336,17 +337,26 @@ def train_qmix(
+             )
+ 
+             # Choose valid movements and attach hand-coded scout messages.
+-            moves = learner.select_actions(states, epsilon)
++            moves = (learner.select_actions(states, epsilon, hidden) if learner.recurrent
++                     else learner.select_actions(states, epsilon))
+             action = env.joint_action(moves)
+ 
+-            observations, _, terminated, truncated, infos = env.step(action)
++            observations, rewards, terminated, truncated, infos = env.step(action)
+             next_states = encode_observations(env, observations)
+             ended = bool(terminated or truncated)
+ 
+-            # QMIX learns from the shared task reward only: folding the shaping terms into its one
+-            # team reward made it worse (report notes 4.20).
+-            reward = float(infos["0"]["task_reward"])
+-            buffer.add(states, moves, reward, next_states, ended)
++            # One team reward: the shared task reward (folding the full shaping terms into it made
++            # QMIX worse, report notes 4.20), plus optionally a small share of the agents' shaping.
++            task = float(infos["0"]["task_reward"])
++            reward = task
++            if config.shaping_scale:
++                reward += config.shaping_scale * float(np.mean([rewards[k] - task for k in learner.agent_keys]))
++
++            if learner.recurrent:
++                episode_steps.append({"states": states, "actions": moves, "reward": reward,
++                                      "next_states": next_states, "done": ended})
++            else:
++                writer.add(buffer, states, moves, reward, next_states, ended)
+ 
+             totals.add(infos["0"])
+             step += 1
+@@ -355,7 +365,8 @@ def train_qmix(
+ 
+             # Learn only after enough fresh experience has been collected.
+             if (
+-                steps_since_buffer_reset >= config.learning_starts
++                not learner.recurrent
++                and steps_since_buffer_reset >= config.learning_starts
+                 and len(buffer) >= config.batch_size
+                 and step % config.train_every == 0
+             ):
+@@ -373,6 +384,18 @@ def train_qmix(
+                 if update_count % config.target_update_interval == 0:
+                     learner.sync_targets()
+ 
++            # Recurrent QMIX: store the finished episode, then one update on sampled episodes.
++            if ended and learner.recurrent:
++                buffer.add(episode_steps)
++                episode_steps = []
++                if buffer.transitions >= config.learning_starts and len(buffer) >= config.batch_size:
++                    stats = learner.update_episodes(buffer.sample(config.batch_size))
++                    update_count += 1
++                    updates.append({"step": step, "scenario": scenario_label(*playing),
++                                    "epsilon": epsilon, **stats})
++                    if update_count % config.target_update_interval == 0:
++                        learner.sync_targets()
++
+             if ended:
+                 episodes.append(
+                     totals.record(
+@@ -400,7 +423,7 @@ def train_qmix(
+ 
+                 # Unless keep_buffer, avoid mixing transitions from different fire dynamics.
+                 if next_playing != playing and not config.keep_buffer:
+-                    buffer = ReplayBuffer(config.buffer_capacity)
++                    buffer = new_buffer()
+                     steps_since_buffer_reset = 0
+ 
+                 playing = next_playing
+@@ -409,6 +432,8 @@ def train_qmix(
+ 
+                 observations, _ = env.reset()
+                 states = encode_observations(env, observations)
++                if learner.recurrent:
++                    hidden = learner.initial_hidden()
+ 
+             if step % 256 == 0 or step == total_steps:
+                 report(
+@@ -453,7 +478,7 @@ def train_qmix(
+             "observation_sizes": observation_sizes,
+             "action_counts": action_counts,
+             "hidden_size": config.hidden_size,
+-            "reward": "task_reward",
++            "reward": "task_reward" + (f" + {config.shaping_scale} x mean shaping" if config.shaping_scale else ""),
+             "replay": replay,
+             "evaluation": {
+                 "episodes": eval_episodes,
+@@ -496,11 +521,7 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, d
+             if "qmix" in saved
+             else QMIXConfig(hidden_size=saved["hidden_size"])
+         )
+-        learner = QMIXLearner(
+-            saved["observation_sizes"],
+-            saved["action_counts"],
+-            config=config,
+-        )
++        learner = make_learner(saved["observation_sizes"], saved["action_counts"], config)
+ 
+         learner.load_state_dict(saved["learner"])
+         learner.eval()
+diff --git a/tests/test_qmix.py b/tests/test_qmix.py
+index 129eee2..b8e5960 100644
+--- a/tests/test_qmix.py
++++ b/tests/test_qmix.py
+@@ -86,3 +86,84 @@ def test_registry_passes_qmix_settings_separately_from_the_environment():
+     assert config.buffer_capacity == 20_000 and not config.keep_buffer
+     assert qmix_config("core-realistic", "qmix") == QMIXConfig()
+     assert qmix_config("core-realistic", "memory_critic") is None
++
++
++def test_n_step_writer_stores_discounted_returns_and_flushes_at_episode_end():
++    from fighting_fire_together.qmix import NStepWriter, ReplayBuffer
++
++    def episode(n, rewards):
++        buffer, writer = ReplayBuffer(100), NStepWriter(n, 0.5)
++        state = {"0": torch.zeros(1)}
++        for t, r in enumerate(rewards):
++            writer.add(buffer, state, {"0": t}, r, {"0": torch.full((1,), t + 1.0)}, t == len(rewards) - 1)
++        return list(buffer.transitions)
++
++    one = episode(1, [1.0, 2.0, 4.0])
++    assert [t["reward"] for t in one] == [1.0, 2.0, 4.0] and all(t["discount"] == 0.5 for t in one)
++    three = episode(3, [1.0, 2.0, 4.0, 8.0])
++    # Steps 0 and 1 see three rewards; steps 2 and 3 are flushed at the end with what remains.
++    assert [t["reward"] for t in three] == [1 + 0.5 * 2 + 0.25 * 4, 2 + 0.5 * 4 + 0.25 * 8, 4 + 0.5 * 8, 8.0]
++    assert [t["actions"]["0"] for t in three] == [0, 1, 2, 3]
++    assert [float(t["next_states"]["0"]) for t in three] == [3.0, 4.0, 4.0, 4.0]
++    assert [t["discount"] for t in three] == [0.125, 0.125, 0.25, 0.5]
++    # A window that reaches the episode's last step has no state to bootstrap from.
++    assert [t["done"] for t in three] == [False, True, True, True]
++
++
++def test_double_q_values_the_online_choice_with_the_target_networks(tmp_path):
++    config = QMIXConfig(**{**TINY.__dict__, "double_q": True, "n_step": 3, "shaping_scale": 0.1})
++    learner, log = train("qmix", curriculum=[Stage("1", 0.03, 48)], output=tmp_path, eval_episodes=1,
++                         qmix=config, **MAP)
++    assert log["updates"] and log["reward"] == "task_reward + 0.1 x mean shaping"
++    assert QMIXConfig().n_step == 1 and not QMIXConfig().double_q and QMIXConfig().shaping_scale == 0.0
++    # With online and target networks made different, the double-Q target uses the online argmax.
++    with torch.no_grad():
++        for parameter in learner.target_agent_networks.parameters():
++            parameter.add_(torch.randn_like(parameter))
++    env = make_env(**{**MAP, "fire_stage": "1", "alpha": 0.03})
++    try:
++        observations, _ = env.reset(seed=0)
++        states = encode_observations(env, observations)
++    finally:
++        env.close()
++    transitions = [{"states": states, "actions": {k: 0 for k in learner.agent_keys}, "reward": 0.0,
++                    "next_states": states, "done": False, "discount": 1.0}]
++    batch = learner.prepare_batch(transitions)
++    target = learner.calculate_targets(batch)
++    expected = []
++    for key in learner.agent_keys:
++        obs = batch["next_states"][key]
++        valid = obs[:, -learner.action_counts[key]:] > 0.5
++        choice = learner.agent_networks[key](obs).masked_fill(~valid, float("-inf")).argmax(dim=1, keepdim=True)
++        expected.append(learner.target_agent_networks[key](obs).gather(1, choice).squeeze(1))
++    mixed = learner.target_mixer(torch.stack(expected, dim=1), batch["central_states"])
++    assert torch.allclose(target, mixed)
++
++
++def test_recurrent_qmix_trains_on_episodes_saves_reloads_and_evaluates(tmp_path):
++    config = QMIXConfig(**{**TINY.__dict__, "recurrent": True, "batch_size": 2, "learning_starts": 8})
++    learner, log = train("qmix", curriculum=[Stage("1", 0.03, 80), Stage("2", 0.05, 40)], output=tmp_path,
++                         eval_episodes=1, replay=0.5, qmix=config, **MAP, **META_MAP)
++    assert learner.recurrent and log["updates"], "no recurrent update ran"
++    reloaded, saved = load_checkpoint(tmp_path / "model.pt")
++    assert reloaded.recurrent
++    for name, tensor in learner.state_dict().items():
++        assert torch.equal(tensor, reloaded.state_dict()[name]), name
++    policy = trained_policy(reloaded, saved)
++    results = evaluation_suite(policy, saved["env_config"], [("1", 0.03)], episodes=2, seed=0)
++    assert 0.0 <= results["1@0.03"]["contained_fraction"] <= 1.0
++
++
++def test_recurrent_update_masks_padding_of_shorter_episodes():
++    from fighting_fire_together.qmix import RecurrentQMIXLearner
++
++    sizes, counts = {"0": 6, "1": 6}, {"0": 2, "1": 2}
++    learner = RecurrentQMIXLearner(sizes, counts, config=QMIXConfig(**{**TINY.__dict__, "recurrent": True}))
++    def step(t, done):
++        obs = {k: torch.cat([torch.full((4,), float(t)), torch.ones(2)]) for k in sizes}
++        return {"states": obs, "actions": {"0": 0, "1": 1}, "reward": 1.0, "next_states": obs, "done": done}
++    short, long = [step(0, False), step(1, True)], [step(t, t == 4) for t in range(5)]
++    _, _, actions, rewards, dones, mask = learner._sequences([short, long])
++    assert mask.tolist() == [[1, 1, 0, 0, 0], [1, 1, 1, 1, 1]] and dones[0, 1] == 1 and rewards[0, 2] == 0
++    stats = learner.update_episodes([short, long])
++    assert all(torch.isfinite(torch.tensor(v)) for v in stats.values())

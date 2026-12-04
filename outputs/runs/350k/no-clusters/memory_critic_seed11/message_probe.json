@@ -1,0 +1,56 @@
+{
+  "run": "/scratch/vjubea/fighting-fire-together/outputs/runs/350k/no-clusters/memory_critic_seed11",
+  "message_mode": "hand-coded",
+  "episodes": 100,
+  "seed": 20000,
+  "scenarios": {
+    "3@0.06": {
+      "natural": {
+        "task_reward": -19.49,
+        "forest_saved": 343.31,
+        "buildings_saved": 2.76,
+        "contained_fraction": 0.97,
+        "mean_time_to_contain": 41.52577319587629,
+        "scout_backtrack": 0.1960327703278475,
+        "extinguisher_backtrack": 0.13439228631432654
+      },
+      "shuffled": {
+        "task_reward": -34.65,
+        "forest_saved": 330.35,
+        "buildings_saved": 2.65,
+        "contained_fraction": 0.81,
+        "mean_time_to_contain": 48.839506172839506,
+        "scout_backtrack": 0.23386540314516444,
+        "extinguisher_backtrack": 0.18540314057287144
+      },
+      "changed_inboxes": 6689,
+      "delivered_inboxes": 6706,
+      "changed_moves": 4704,
+      "compared_moves": 9978
+    },
+    "random3@0.06": {
+      "natural": {
+        "task_reward": -22.32,
+        "forest_saved": 339.88,
+        "buildings_saved": 2.79,
+        "contained_fraction": 0.91,
+        "mean_time_to_contain": 45.417582417582416,
+        "scout_backtrack": 0.20833747890496804,
+        "extinguisher_backtrack": 0.15522719060784881
+      },
+      "shuffled": {
+        "task_reward": -46.39,
+        "forest_saved": 319.21,
+        "buildings_saved": 2.62,
+        "contained_fraction": 0.72,
+        "mean_time_to_contain": 70.41666666666667,
+        "scout_backtrack": 0.263643078014219,
+        "extinguisher_backtrack": 0.2293067270346576
+      },
+      "changed_inboxes": 9059,
+      "delivered_inboxes": 9170,
+      "changed_moves": 7315,
+      "compared_moves": 13527
+    }
+  }
+}

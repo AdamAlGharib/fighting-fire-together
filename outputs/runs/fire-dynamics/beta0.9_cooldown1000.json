@@ -1,0 +1,134 @@
+{
+  "beta": 0.9,
+  "cooldown": 1000,
+  "episodes": 30,
+  "seed": 30000,
+  "results": {
+    "random": {
+      "2@0.05": {
+        "contained": 1.0,
+        "buildings_saved": 2.8666666666666667,
+        "forest_saved": 349.3666666666667,
+        "steps": 36.766666666666666,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.06": {
+        "contained": 0.9666666666666667,
+        "buildings_saved": 2.566666666666667,
+        "forest_saved": 329.6666666666667,
+        "steps": 61.46666666666667,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.08": {
+        "contained": 1.0,
+        "buildings_saved": 1.9666666666666666,
+        "forest_saved": 287.3333333333333,
+        "steps": 93.13333333333334,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random3@0.06": {
+        "contained": 0.9666666666666667,
+        "buildings_saved": 2.7,
+        "forest_saved": 331.2,
+        "steps": 63.233333333333334,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random@0.1": {
+        "contained": 0.9,
+        "buildings_saved": 2.566666666666667,
+        "forest_saved": 309.6,
+        "steps": 58.7,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      }
+    },
+    "oracle": {
+      "2@0.05": {
+        "contained": 1.0,
+        "buildings_saved": 3.0,
+        "forest_saved": 358.23333333333335,
+        "steps": 11.4,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 355.7,
+        "steps": 16.933333333333334,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.08": {
+        "contained": 1.0,
+        "buildings_saved": 2.933333333333333,
+        "forest_saved": 351.6666666666667,
+        "steps": 20.066666666666666,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.933333333333333,
+        "forest_saved": 353.96666666666664,
+        "steps": 19.066666666666666,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random@0.1": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 358.8666666666667,
+        "steps": 7.733333333333333,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      }
+    },
+    "model:scouts_explore_move_high_seed7": {
+      "2@0.05": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 357.1333333333333,
+        "steps": 15.766666666666667,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.933333333333333,
+        "forest_saved": 351.3,
+        "steps": 26.5,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "3@0.08": {
+        "contained": 0.9666666666666667,
+        "buildings_saved": 2.8333333333333335,
+        "forest_saved": 339.3666666666667,
+        "steps": 41.0,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.8666666666666667,
+        "forest_saved": 350.2,
+        "steps": 26.533333333333335,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      },
+      "random@0.1": {
+        "contained": 1.0,
+        "buildings_saved": 2.8666666666666667,
+        "forest_saved": 352.5,
+        "steps": 21.033333333333335,
+        "reignited": 0.0,
+        "reignition_delay_median": null
+      }
+    }
+  }
+}
