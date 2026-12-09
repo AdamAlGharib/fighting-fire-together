@@ -157,6 +157,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         self.scout_view_radius = scout_view_radius
         self.extinguisher_view_radius = extinguisher_view_radius
         self.communication_enabled = communication_enabled
+        self.extinguishers_update_scout_memory = communication_enabled
         self.building_shapes = (
             None if building_shapes is None else [tuple(map(int, shape)) for shape in building_shapes]
         )
@@ -310,6 +311,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
             action["messages"] = self.hand_coded_messages()
         return action
 
+    def symbol_count(self, agent: str) -> int:
+        """Number of symbols the actor may choose; zero for movement-only actors."""
+        return 0
+
+    def policy_action(self, actions: dict[str, Any]) -> dict[str, Any]:
+        """Translate the learner's action IDs into an environment action."""
+        return self.joint_action({key: int(action) for key, action in actions.items()})
+
     def hand_coded_messages(self) -> dict[str, np.ndarray]:
         """Report one visible fire's global coordinates per scout before stepping.
 
@@ -345,9 +354,14 @@ class FightingFireTogetherEnv(gym.Wrapper):
             visible |= self._world_view(i)
         ys, xs = np.nonzero((self.tree_states() == BURNING) & visible)
         known = set(zip(xs.tolist(), ys.tolist(), strict=True))
-        if self.communication_enabled:
-            known |= {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
+        known.update(self.reported_fire_positions())
         return sorted(known)
+
+    def reported_fire_positions(self) -> set[tuple[int, int]]:
+        """Fire coordinates explicitly carried by the current reports."""
+        if not self.communication_enabled:
+            return set()
+        return {(int(x), int(y)) for has_target, x, y in self.messages[:, :3] if has_target}
 
     def reward_groups(self) -> dict[str, list[int]]:
         """Agents that always receive the same reward (one critic each in MAPPO)."""
@@ -430,6 +444,13 @@ class FightingFireTogetherEnv(gym.Wrapper):
     def report_features(self, messages: np.ndarray) -> np.ndarray:
         """Extra per-report inputs for the actors, beyond [has_target, dx, dy] (none here)."""
         return np.zeros((len(messages), 0), dtype=np.float32)
+
+    def encode_reports(self, messages: np.ndarray, position: np.ndarray) -> np.ndarray:
+        """Encode coordinate reports relative to the receiver for the actor."""
+        messages = messages.astype(np.float32)
+        has_target = messages[:, :1]
+        offsets = has_target * (messages[:, 1:3] - position) / (self.size - 1)
+        return np.concatenate([has_target, offsets, self.report_features(messages)], axis=1)
 
     def global_state(self) -> np.ndarray | None:
         """Privileged state for centralized critics; None when the variant has none."""
@@ -518,7 +539,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
         spotted = int((scout_view & burning & stale).sum())
 
         observed = scout_view.copy()
-        if self.communication_enabled:
+        if self.extinguishers_update_scout_memory:
             for i in range(self.scout_count, self.agent_count):
                 observed |= self._world_view(i)
         self._last_seen[observed] = step
@@ -533,15 +554,23 @@ class FightingFireTogetherEnv(gym.Wrapper):
         stale[:, [0, -1]] = False
         return stale
 
-    def _memory_observation(self) -> np.ndarray:
-        age = np.where(
-            self._last_seen < 0, self.stale_after, self.upstream.step_count - self._last_seen
-        )
+    def _memory_observation(
+        self, last_seen: np.ndarray | None = None, known_fire: np.ndarray | None = None
+    ) -> np.ndarray:
+        """A memory as scouts observe it: known fire and staleness of every interior cell
+        (default: the shared memory)."""
+        last_seen = self._last_seen if last_seen is None else last_seen
+        known_fire = self._known_fire if known_fire is None else known_fire
+        age = np.where(last_seen < 0, self.stale_after, self.upstream.step_count - last_seen)
         staleness = np.minimum(age / self.stale_after, 1.0)
         inner = slice(1, self.size - 1)
         return np.concatenate(
-            (self._known_fire[inner, inner].ravel(), staleness[inner, inner].ravel())
+            (known_fire[inner, inner].ravel(), staleness[inner, inner].ravel())
         ).astype(np.float32)
+
+    def _scout_memory(self, scout: int, shared: np.ndarray) -> np.ndarray:
+        """What scout ``scout`` observes: the shared memory (variants may keep a private one)."""
+        return shared
 
     # --- Scenario setup --------------------------------------------------------------
     def _set_curriculum_ignitions(self) -> None:
@@ -667,7 +696,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 "map": np.concatenate((layers.ravel(), raw[i][-1:])).astype(np.float32),
                 "buildings": (buildings[np.ix_(y + dy, x + dx)] & view).astype(np.int8).ravel(),
                 "messages": np.zeros_like(heard) if is_scout else heard,
-                "memory": memory if is_scout else np.zeros_like(memory),
+                "memory": self._scout_memory(i, memory) if is_scout else np.zeros_like(memory),
                 "position": np.asarray((x, y), dtype=np.int64),
                 "action_mask": self.action_mask(i),
             }
@@ -675,7 +704,7 @@ class FightingFireTogetherEnv(gym.Wrapper):
                 result[str(i)]["closer_teammates"] = (
                     self.closer_teammates(i)
                     if self.communication_enabled and not is_scout
-                    else np.zeros(len(self.messages), dtype=np.int64)
+                    else np.zeros(self.observation_space["0"]["closer_teammates"].shape, dtype=np.int64)
                 )
         return result
 

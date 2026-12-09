@@ -139,7 +139,7 @@ class BehaviourRecorder:
         self.values["stale_cells"].append(float(self.stale.sum()))
         if burning.any():
             self.values["missed_fire"].append(float((burning & ~env._known_fire).sum() / burning.sum()))
-        if getattr(env, "report_source", None) is not None:  # Meta-map reports only.
+        if getattr(env, "message_mode", None) == "hand-coded":  # Meta-map tile reports only.
             for has, x, y in env.hand_coded_messages():
                 if has:
                     self.values["phantom_reports"].append(float(not burning[y, x]))

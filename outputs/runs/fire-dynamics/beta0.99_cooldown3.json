@@ -1,0 +1,134 @@
+{
+  "beta": 0.99,
+  "cooldown": 3,
+  "episodes": 30,
+  "seed": 30000,
+  "results": {
+    "random": {
+      "2@0.05": {
+        "contained": 0.03333333333333333,
+        "buildings_saved": 0.4666666666666667,
+        "forest_saved": 116.06666666666666,
+        "steps": 146.3,
+        "reignited": 33.06666666666667,
+        "reignition_delay_median": 20.0
+      },
+      "3@0.06": {
+        "contained": 0.0,
+        "buildings_saved": 0.13333333333333333,
+        "forest_saved": 57.0,
+        "steps": 150.0,
+        "reignited": 52.7,
+        "reignition_delay_median": 20.0
+      },
+      "3@0.08": {
+        "contained": 0.0,
+        "buildings_saved": 0.13333333333333333,
+        "forest_saved": 38.3,
+        "steps": 150.0,
+        "reignited": 74.23333333333333,
+        "reignition_delay_median": 18.0
+      },
+      "random3@0.06": {
+        "contained": 0.0,
+        "buildings_saved": 0.16666666666666666,
+        "forest_saved": 73.2,
+        "steps": 150.0,
+        "reignited": 40.43333333333333,
+        "reignition_delay_median": 17.0
+      },
+      "random@0.1": {
+        "contained": 0.13333333333333333,
+        "buildings_saved": 0.5,
+        "forest_saved": 81.43333333333334,
+        "steps": 130.7,
+        "reignited": 62.1,
+        "reignition_delay_median": 15.0
+      }
+    },
+    "oracle": {
+      "2@0.05": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 360.46666666666664,
+        "steps": 17.133333333333333,
+        "reignited": 0.03333333333333333,
+        "reignition_delay_median": 11.0
+      },
+      "3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 359.3333333333333,
+        "steps": 25.266666666666666,
+        "reignited": 0.13333333333333333,
+        "reignition_delay_median": 6.5
+      },
+      "3@0.08": {
+        "contained": 0.9666666666666667,
+        "buildings_saved": 2.6333333333333333,
+        "forest_saved": 354.06666666666666,
+        "steps": 41.56666666666667,
+        "reignited": 7.2,
+        "reignition_delay_median": 15.0
+      },
+      "random3@0.06": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 358.6333333333333,
+        "steps": 31.133333333333333,
+        "reignited": 0.23333333333333334,
+        "reignition_delay_median": 7.0
+      },
+      "random@0.1": {
+        "contained": 1.0,
+        "buildings_saved": 2.966666666666667,
+        "forest_saved": 360.23333333333335,
+        "steps": 14.433333333333334,
+        "reignited": 0.1,
+        "reignition_delay_median": 8.0
+      }
+    },
+    "model:scouts_explore_move_high_seed7": {
+      "2@0.05": {
+        "contained": 0.9666666666666667,
+        "buildings_saved": 2.933333333333333,
+        "forest_saved": 358.56666666666666,
+        "steps": 34.43333333333333,
+        "reignited": 1.3,
+        "reignition_delay_median": 13.0
+      },
+      "3@0.06": {
+        "contained": 0.8666666666666667,
+        "buildings_saved": 2.7,
+        "forest_saved": 332.46666666666664,
+        "steps": 53.93333333333333,
+        "reignited": 17.1,
+        "reignition_delay_median": 26.0
+      },
+      "3@0.08": {
+        "contained": 0.4666666666666667,
+        "buildings_saved": 1.6,
+        "forest_saved": 230.1,
+        "steps": 100.66666666666667,
+        "reignited": 102.4,
+        "reignition_delay_median": 23.0
+      },
+      "random3@0.06": {
+        "contained": 0.6666666666666666,
+        "buildings_saved": 2.433333333333333,
+        "forest_saved": 306.3333333333333,
+        "steps": 88.33333333333333,
+        "reignited": 31.866666666666667,
+        "reignition_delay_median": 26.5
+      },
+      "random@0.1": {
+        "contained": 0.6666666666666666,
+        "buildings_saved": 2.2666666666666666,
+        "forest_saved": 285.3666666666667,
+        "steps": 64.76666666666667,
+        "reignited": 57.4,
+        "reignition_delay_median": 21.0
+      }
+    }
+  }
+}

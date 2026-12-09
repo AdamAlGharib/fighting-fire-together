@@ -4,7 +4,21 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
-outputs/
+# Outputs: large artefacts stay out of git (model.pt checkpoints, training.json logs, console
+# logs, GIFs). The small results the report rests on are tracked, so they are backed up with the
+# repository: summaries, re-evaluation / behaviour / probe results, references, figures.
+outputs/**
+!outputs/**/
+!outputs/**/*.md
+!outputs/**/reeval.json
+!outputs/**/behaviour.json
+!outputs/**/message_probe.json
+!outputs/**/references.json
+!outputs/runs/fire-dynamics/*.json
+!outputs/figures/**/*.png
+!outputs/archive/**/*.patch
+# Runs reused by a later study are relative symlinks to the original run folder.
+!outputs/runs/*/*/*_seed*
 checkpoints/
 *.egg-info/
 dist/

@@ -1,0 +1,83 @@
+{
+  "episodes": 100,
+  "seed": 20000,
+  "held_out": [
+    "2@0.08",
+    "3@0.08",
+    "random@0.1"
+  ],
+  "results": {
+    "1@0.03": {
+      "task_reward": -3.04,
+      "forest_saved": 357.36,
+      "buildings_saved": 2.98,
+      "contained_fraction": 0.94,
+      "mean_time_to_contain": 26.914893617021278,
+      "scout_backtrack": 0.07327898742989966,
+      "extinguisher_backtrack": 0.12394897510915058
+    },
+    "2@0.05": {
+      "task_reward": -17.02,
+      "forest_saved": 343.98,
+      "buildings_saved": 2.9,
+      "contained_fraction": 0.77,
+      "mean_time_to_contain": 32.701298701298704,
+      "scout_backtrack": 0.11223055459588703,
+      "extinguisher_backtrack": 0.12602720901742076
+    },
+    "3@0.06": {
+      "task_reward": -86.09,
+      "forest_saved": 283.31,
+      "buildings_saved": 2.43,
+      "contained_fraction": 0.51,
+      "mean_time_to_contain": 38.94117647058823,
+      "scout_backtrack": 0.14858940820134747,
+      "extinguisher_backtrack": 0.13526481896920395
+    },
+    "random@0.08": {
+      "task_reward": -71.46,
+      "forest_saved": 296.54,
+      "buildings_saved": 2.6,
+      "contained_fraction": 0.65,
+      "mean_time_to_contain": 21.246153846153845,
+      "scout_backtrack": 0.10659525865824487,
+      "extinguisher_backtrack": 0.11983262405708314
+    },
+    "2@0.08": {
+      "task_reward": -137.08,
+      "forest_saved": 239.92,
+      "buildings_saved": 2.1,
+      "contained_fraction": 0.45,
+      "mean_time_to_contain": 33.53333333333333,
+      "scout_backtrack": 0.14037626396473277,
+      "extinguisher_backtrack": 0.10823123324647939
+    },
+    "3@0.08": {
+      "task_reward": -218.55,
+      "forest_saved": 168.85,
+      "buildings_saved": 1.53,
+      "contained_fraction": 0.25,
+      "mean_time_to_contain": 41.72,
+      "scout_backtrack": 0.15251940224338353,
+      "extinguisher_backtrack": 0.11459523159166016
+    },
+    "random@0.1": {
+      "task_reward": -155.55,
+      "forest_saved": 225.65,
+      "buildings_saved": 1.94,
+      "contained_fraction": 0.51,
+      "mean_time_to_contain": 16.88235294117647,
+      "scout_backtrack": 0.10824240107468125,
+      "extinguisher_backtrack": 0.09826226405828427
+    },
+    "random3@0.06": {
+      "task_reward": -93.83,
+      "forest_saved": 273.37,
+      "buildings_saved": 2.54,
+      "contained_fraction": 0.31,
+      "mean_time_to_contain": 57.96774193548387,
+      "scout_backtrack": 0.1675904483453721,
+      "extinguisher_backtrack": 0.16800094677521513
+    }
+  }
+}

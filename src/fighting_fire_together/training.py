@@ -12,7 +12,7 @@ import torch
 
 from . import ippo, mappo, mappo_global  # noqa: F401 - registers the algorithms
 from .curriculum import Stage, scenario_label
-from .env import GLOBAL_STATE, make_env
+from .env import make_env
 from .evaluation import EpisodeTotals, evaluation_suite, seed_everything
 from .paths import log_file
 from .policies import LearnedPolicy, QMIXPolicy
@@ -20,6 +20,7 @@ from .ppo import PPOConfig, PPOLearner, encode_observations
 from .qmix import EpisodeBuffer, QMIXConfig, QMIXLearner, ReplayBuffer, make_learner
 
 PROTOCOL = "global_fire_coordinates_v1"
+SYMBOL_PROTOCOL = "learned_symbols_v1"  # Learned messages: one symbol per scout per step.
 ALGORITHMS = PPOLearner.registry
 
 
@@ -143,7 +144,7 @@ def train_ppo(
             for _ in range(min(rollout_steps, total_steps - step)):
                 actions, log_probs = learner.act(states)
                 values = learner.values(states)
-                action = env.joint_action({key: int(a) for key, a in actions.items()})
+                action = env.policy_action(actions)
                 observations, rewards, terminated, truncated, infos = env.step(action)
                 next_states = encode_observations(env, observations)
                 ended = torch.tensor(float(terminated or truncated))
@@ -203,7 +204,7 @@ def train_ppo(
 
         metadata = {
             "algorithm": algorithm,
-            "protocol": PROTOCOL,
+            "protocol": SYMBOL_PROTOCOL if getattr(env, "message_mode", None) == "learned" else PROTOCOL,
             "seed": seed,
             "steps": step,
             "env_config": env_config,
@@ -299,13 +300,13 @@ def train_qmix(
         observation_sizes = {
             key: len(state) for key, state in states.items()
         }
+        movement_spaces = env.action_space["moves"].spaces
+        symbol_counts = {key: count for key in movement_spaces if (count := env.symbol_count(key))}
         action_counts = {
-            key: int(env.action_space["moves"][key].n)
-            for key in states
-            if key != GLOBAL_STATE
+            key: int(space.n) * symbol_counts.get(key, 1) for key, space in movement_spaces.items()
         }
 
-        learner = make_learner(observation_sizes, action_counts, config)
+        learner = make_learner(observation_sizes, action_counts, config, symbol_counts)
         policy = QMIXPolicy(learner)
         new_buffer = (lambda: EpisodeBuffer(config.buffer_capacity)) if learner.recurrent else (
             lambda: ReplayBuffer(config.buffer_capacity))
@@ -335,10 +336,10 @@ def train_qmix(
                 + progress * (config.epsilon_end - config.epsilon_start)
             )
 
-            # Choose valid movements and attach hand-coded scout messages.
-            moves = (learner.select_actions(states, epsilon, hidden) if learner.recurrent
-                     else learner.select_actions(states, epsilon))
-            action = env.joint_action(moves)
+            # Replay keeps the same IDs the Q-networks scored, including scout symbols.
+            actions = (learner.select_actions(states, epsilon, hidden) if learner.recurrent
+                       else learner.select_actions(states, epsilon))
+            action = env.policy_action(actions)
 
             observations, _, terminated, truncated, infos = env.step(action)
             next_states = encode_observations(env, observations)
@@ -351,10 +352,10 @@ def train_qmix(
                 reward += (env.explore_weight * infos["0"]["explored_cells"]
                            + env.spot_weight * infos["0"]["spotted_fires"])
             if learner.recurrent:
-                episode_steps.append({"states": states, "actions": moves, "reward": reward,
+                episode_steps.append({"states": states, "actions": actions, "reward": reward,
                                       "next_states": next_states, "done": ended})
             else:
-                buffer.add(states, moves, reward, next_states, ended)
+                buffer.add(states, actions, reward, next_states, ended)
 
             totals.add(infos["0"])
             step += 1
@@ -467,7 +468,7 @@ def train_qmix(
 
         metadata = {
             "algorithm": "qmix",
-            "protocol": PROTOCOL,
+            "protocol": SYMBOL_PROTOCOL if getattr(env, "message_mode", None) == "learned" else PROTOCOL,
             "seed": seed,
             "steps": step,
             "env_config": env_config,
@@ -475,6 +476,7 @@ def train_qmix(
             "qmix": asdict(config),
             "observation_sizes": observation_sizes,
             "action_counts": action_counts,
+            "symbol_counts": symbol_counts,
             "hidden_size": config.hidden_size,
             "reward": "task_reward" + (" + scout search" if config.scout_reward else ""),
             "replay": replay,
@@ -521,7 +523,8 @@ def load_checkpoint(checkpoint: str | Path) -> tuple[PPOLearner | QMIXLearner, d
             if "qmix" in saved
             else QMIXConfig(hidden_size=saved["hidden_size"], **legacy)
         )
-        learner = make_learner(saved["observation_sizes"], saved["action_counts"], config)
+        learner = make_learner(saved["observation_sizes"], saved["action_counts"], config,
+                               saved.get("symbol_counts"))
 
         learner.load_state_dict(saved["learner"])
         learner.eval()

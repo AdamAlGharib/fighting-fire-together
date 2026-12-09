@@ -1,0 +1,124 @@
+{
+  "run": "/scratch/vjubea/fighting-fire-together/outputs/runs/350k/message-vocab/learned_16_seed8",
+  "message_mode": "learned",
+  "episodes": 100,
+  "seed": 20000,
+  "scenarios": {
+    "3@0.06": {
+      "natural": {
+        "task_reward": -77.23,
+        "forest_saved": 294.57,
+        "buildings_saved": 2.31,
+        "contained_fraction": 0.48,
+        "mean_time_to_contain": 59.833333333333336,
+        "scout_backtrack": 0.12093449927057878,
+        "extinguisher_backtrack": 0.31318124998763736
+      },
+      "speaker": {
+        "steps": 21344,
+        "symbol_entropy_bits": 2.7463070198062134,
+        "symbols_used": 15,
+        "top_symbol_share": 0.24620502248875561,
+        "team_knows_fire": {
+          "bits": 0.005103686547916375,
+          "chance_bits": 0.00039733328673552393,
+          "feature_entropy_bits": 0.26218217030529134,
+          "share": 0.019466184683624814,
+          "chance_share": 0.0015154855353926597
+        },
+        "fire_in_view": {
+          "bits": 0.021045766587930004,
+          "chance_bits": 0.0005544311887595299,
+          "feature_entropy_bits": 0.9618935320845536,
+          "share": 0.021879517728246884,
+          "chance_share": 0.0005763955887695828
+        },
+        "nearest_fire_region": {
+          "bits": 0.13805603275970135,
+          "chance_bits": 0.007197909698521521,
+          "feature_entropy_bits": 3.3524847940882445,
+          "share": 0.04118021146677494,
+          "chance_share": 0.0021470372397256743
+        },
+        "own_region": {
+          "bits": 0.35113967062888474,
+          "chance_bits": 0.006111901455926549,
+          "feature_entropy_bits": 2.799052574292614,
+          "share": 0.12544947310167118,
+          "chance_share": 0.0021835607919837552
+        }
+      },
+      "shuffled": {
+        "task_reward": -58.19,
+        "forest_saved": 309.81,
+        "buildings_saved": 2.5,
+        "contained_fraction": 0.68,
+        "mean_time_to_contain": 66.48529411764706,
+        "scout_backtrack": 0.10607648174449383,
+        "extinguisher_backtrack": 0.2669581105729824
+      },
+      "changed_inboxes": 8674,
+      "delivered_inboxes": 9221,
+      "changed_moves": 5189,
+      "compared_moves": 12921
+    },
+    "random3@0.06": {
+      "natural": {
+        "task_reward": -63.96,
+        "forest_saved": 300.24,
+        "buildings_saved": 2.69,
+        "contained_fraction": 0.62,
+        "mean_time_to_contain": 68.91935483870968,
+        "scout_backtrack": 0.12175602497840297,
+        "extinguisher_backtrack": 0.3178129322767724
+      },
+      "speaker": {
+        "steps": 19946,
+        "symbol_entropy_bits": 2.672866924226739,
+        "symbols_used": 15,
+        "top_symbol_share": 0.3011130051138073,
+        "team_knows_fire": {
+          "bits": 0.006827640783293898,
+          "chance_bits": 0.0006672341853612984,
+          "feature_entropy_bits": 0.329677839330281,
+          "share": 0.020710038615770487,
+          "chance_share": 0.002023897592621758
+        },
+        "fire_in_view": {
+          "bits": 0.016334439511066723,
+          "chance_bits": 0.0003623429759969099,
+          "feature_entropy_bits": 0.987345188526122,
+          "share": 0.016543798157815773,
+          "chance_share": 0.00036698712892681854
+        },
+        "nearest_fire_region": {
+          "bits": 0.11669457282572715,
+          "chance_bits": 0.0074151260018515686,
+          "feature_entropy_bits": 3.568765243711904,
+          "share": 0.03269886497335199,
+          "chance_share": 0.00207778475059879
+        },
+        "own_region": {
+          "bits": 0.39425725519165855,
+          "chance_bits": 0.006507623954217223,
+          "feature_entropy_bits": 2.8341466815307195,
+          "share": 0.13910968608679092,
+          "chance_share": 0.0022961493124634123
+        }
+      },
+      "shuffled": {
+        "task_reward": -60.56,
+        "forest_saved": 305.04,
+        "buildings_saved": 2.62,
+        "contained_fraction": 0.59,
+        "mean_time_to_contain": 65.52542372881356,
+        "scout_backtrack": 0.11444674561439155,
+        "extinguisher_backtrack": 0.2925176399304777
+      },
+      "changed_inboxes": 9282,
+      "delivered_inboxes": 9916,
+      "changed_moves": 5472,
+      "compared_moves": 13842
+    }
+  }
+}

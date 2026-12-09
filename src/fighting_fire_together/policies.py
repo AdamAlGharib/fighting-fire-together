@@ -1,9 +1,10 @@
 """Policies that pick movement for every agent: ``moves(env, observations) -> {key: action}``.
 
-Message actions are not chosen here; ``env.joint_action`` adds the hand-coded
-scout reports. Learned and random policies choose only moves the ``action_mask``
-allows; the oracle never walks into a wall, and the environment turns any move
-on a wait step into STILL.
+Trained policies also give the full joint action (``joint_action``), including each scout's
+learned symbol when the environment has learned messages; for movement-only policies (oracle,
+random) ``env.joint_action`` adds the hand-coded scout reports. ``policy_joint_action`` picks
+the right one. Learned and random policies choose only moves the ``action_mask`` allows; the
+oracle never walks into a wall, and the environment turns any move on a wait step into STILL.
 """
 
 from __future__ import annotations
@@ -21,6 +22,14 @@ class Policy(Protocol):
     def moves(self, env: FightingFireTogetherEnv, observations: dict[str, Any]) -> dict: ...
 
 
+def policy_joint_action(policy: Policy, env: FightingFireTogetherEnv, observations: dict) -> dict:
+    """Get a full action from a trained policy, or attach reports to a movement baseline."""
+    action = getattr(policy, "joint_action", None)
+    return action(env, observations) if action is not None else env.joint_action(
+        policy.moves(env, observations)
+    )
+
+
 class LearnedPolicy:
     """Trained actors on their local observations.
 
@@ -33,9 +42,12 @@ class LearnedPolicy:
         self.deterministic = deterministic
 
     def moves(self, env, observations):
+        return self.joint_action(env, observations)["moves"]
+
+    def joint_action(self, env, observations):
         states = encode_observations(env, observations)
         actions, _ = self.learner.act(states, deterministic=self.deterministic)
-        return {key: int(action) for key, action in actions.items()}
+        return env.policy_action(actions)
 
 
 class RandomPolicy:
@@ -81,9 +93,15 @@ class QMIXPolicy:
         self.hidden = None  # Recurrent QMIX: this policy's own hidden state, reset per episode.
 
     def moves(self, env, observations):
+        return self.joint_action(env, observations)["moves"]
+
+    def joint_action(self, env, observations):
         states = encode_observations(env, observations)
-        if not self.learner.recurrent:
-            return self.learner.select_actions(states, epsilon = 0.0)
+        actions = (self.learner.select_actions(states, 0.0) if not self.learner.recurrent
+                   else self._recurrent_actions(env, states))
+        return env.policy_action(actions)
+
+    def _recurrent_actions(self, env, states):
         if self.hidden is None or env.upstream.step_count == 0:
             self.hidden = self.learner.initial_hidden()
         return self.learner.select_actions(states, 0.0, self.hidden)

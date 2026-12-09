@@ -52,8 +52,10 @@ class GifRecorder:
             vmax=states[-1] + 0.5,
             interpolation="nearest",
         )
-        for x, y in env.building_positions:
-            ax.add_patch(Rectangle((x - 0.5, y - 0.5), 1, 1, fill=False, ec=INK, lw=2.5, zorder=2))
+        for building in env.buildings:  # One outline per house, around all its tiles.
+            xs, ys = [x for x, _ in building], [y for _, y in building]
+            ax.add_patch(Rectangle((min(xs) - 0.5, min(ys) - 0.5), max(xs) - min(xs) + 1,
+                                   max(ys) - min(ys) + 1, fill=False, ec=INK, lw=2.5, zorder=2))
         self.views = [
             ax.add_patch(
                 Rectangle((0, 0), 0, 0, fill=False, lw=1.2, ls="--", zorder=3, ec=SCOUT)
@@ -86,12 +88,13 @@ class GifRecorder:
             Line2D([], [], ls="", marker="^", ms=9, mfc=SCOUT, mec="white", label="scout"),
             Line2D([], [], ls="", marker="o", ms=9, mfc=EXTINGUISHER, mec=INK,
                    label="extinguisher"),
-            Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
-                   label="fire reported last step"),
             Line2D([], [], ls="--", color=SCOUT, label="scout view"),
             Line2D([], [], ls="--", color=EXTINGUISHER, path_effects=outline,
                    label="extinguisher view"),
         ]
+        if env.communication_enabled and getattr(env, "message_mode", None) != "learned":
+            legend.append(Line2D([], [], ls="", marker="x", ms=8, mew=2.5, mec=SCOUT,
+                                 label="fire reported last step"))
         figure.legend(handles=legend, loc="lower center", ncol=3, frameon=False, fontsize=8)
 
     def capture(self, env: FightingFireTogetherEnv, info: dict) -> None:
@@ -106,13 +109,18 @@ class GifRecorder:
             self.labels[i].set_position((x + 0.3, y - 0.3))
         self.scouts.set_offsets(positions[: env.scout_count])
         self.extinguishers.set_offsets(positions[env.scout_count :])
-        reported = [(x, y) for has_target, x, y in env.messages[:, :3] if has_target]
+        reported = sorted(env.reported_fire_positions())
         self.reports.set_offsets(reported if reported else np.empty((0, 2)))
-        self.header.set_text(f"{self.title}   scenario {self.scenario}   seed {self.seed}".strip())
+        if getattr(env, "message_mode", None) == "learned":
+            for index, report in enumerate(env.messages):
+                symbol = report[: env.symbols]  # Held messages add age and sender position.
+                label = f"S{index}: {int(symbol.argmax())}" if symbol.any() else f"S{index}"
+                self.labels[index].set_text(label)
+        self.header.set_text(f"{self.title}   scenario {self.scenario}   episode {self.seed}".strip())
         self.status.set_text(
             f"step {info['steps']}/{env.upstream.max_steps}   burning {info['burning_trees']}   "
             f"burnt {info['burnt_trees']}   buildings {info['buildings_saved']}/"
-            f"{len(env.building_positions)}   task reward {self.task_reward:.0f}"
+            f"{len(env.buildings)}   task reward {self.task_reward:.0f}"
         )
         self.canvas.draw()
         self.frames.append(np.asarray(self.canvas.buffer_rgba())[..., :3].copy())

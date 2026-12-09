@@ -40,11 +40,13 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
 
     Positions are scaled to [0, 1] and report offsets to [-1, 1].
 
-    Each received report becomes [has_target, dx, dy]: the fire's offset from the
+    Each received report is encoded by the environment (``env.encode_reports``). A
+    coordinate report becomes [has_target, dx, dy]: the fire's offset from the
     receiving agent. That is the same information as the global coordinates plus
     the agent's position, but "move toward the sign of dx" no longer has to be
     learned as a subtraction. Variants may add per-report inputs
-    (``env.report_features``, e.g. closeness to a house). The action mask goes last:
+    (``env.report_features``, e.g. closeness to a house). Learned messages arrive
+    as one-hot symbols, one row per scout. The action mask goes last:
     ``Actor`` reads it from there to rule out invalid moves. If the environment
     provides a privileged global state, it is added under ``GLOBAL_STATE`` for
     centralized critics; actors never read it.
@@ -53,16 +55,13 @@ def encode_observations(env: FightingFireTogetherEnv, observations: dict) -> dic
     result = {}
     for key, obs in observations.items():
         position = obs["position"].astype(np.float32)
-        messages = obs["messages"].astype(np.float32)
-        has_target = messages[:, :1]
-        offsets = has_target * (messages[:, 1:3] - position) / scale  # Zero without a report.
-        extra = env.report_features(messages)
+        reports = env.encode_reports(obs["messages"], position)
         result[key] = torch.from_numpy(
             np.concatenate(
                 [
                     obs["map"],
                     obs["buildings"].astype(np.float32),
-                    np.concatenate([has_target, offsets, extra], axis=1).ravel(),
+                    reports.ravel(),
                     obs["memory"],
                     position / scale,
                     # Optional, per report: teammates closer to it (env option
@@ -90,21 +89,31 @@ def mlp(input_size: int, output_size: int, hidden_size: int) -> nn.Sequential:
 
 
 class Actor(nn.Module):
-    """Decentralized movement policy: local observation -> action distribution.
+    """Distribution over moves, or over move–symbol pairs for a learned sender.
 
     The last ``action_count`` inputs are the action mask (see encode_observations);
     masked actions get zero probability, so they are never sampled or chosen.
     """
 
-    def __init__(self, observation_size: int, action_count: int, hidden_size: int):
+    def __init__(
+        self, observation_size: int, action_count: int, hidden_size: int, *, symbol_count: int = 0
+    ):
         super().__init__()
         self.action_count = action_count
-        self.network = mlp(observation_size, action_count, hidden_size)
+        self.symbol_count = symbol_count
+        self.network = mlp(observation_size, action_count + symbol_count, hidden_size)
 
     def forward(self, observation: torch.Tensor) -> Categorical:
         logits = self.network(observation)
         valid = observation[..., -self.action_count :] > 0.5
-        return Categorical(logits=logits.masked_fill(~valid, -1e9))
+        move_logits = logits[..., :self.action_count].masked_fill(~valid, -1e9)
+        if not self.symbol_count:
+            return Categorical(logits=move_logits)
+        symbol_logits = logits[..., self.action_count:]
+        # This factorizes the probability of a pair into movement and symbol
+        # probabilities. PPO stores the packed action and its joint log probability.
+        pair_logits = move_logits.unsqueeze(-1) + symbol_logits.unsqueeze(-2)
+        return Categorical(logits=pair_logits.flatten(start_dim=-2))
 
 
 class Critic(nn.Module):
@@ -182,7 +191,10 @@ class PPOLearner:
         self.extinguisher_keys = [k for k in self.agent_keys if int(k) >= env.scout_count]
         hidden = config.hidden_size
         self.actors = {
-            key: Actor(len(states[key]), env.action_space["moves"][key].n, hidden)
+            key: Actor(
+                len(states[key]), env.action_space["moves"][key].n, hidden,
+                symbol_count=env.symbol_count(key),
+            )
             for key in self.agent_keys
         }
         # Agents that always share a reward; see FightingFireTogetherEnv.reward_groups.

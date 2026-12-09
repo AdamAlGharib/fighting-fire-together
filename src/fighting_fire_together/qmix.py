@@ -1,10 +1,12 @@
-from torch import nn
 import random
-import torch
-from copy import deepcopy
 from collections import deque
-from .env import GLOBAL_STATE
+from copy import deepcopy
 from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from .env import GLOBAL_STATE
 
 
 @dataclass(frozen = True)
@@ -92,7 +94,11 @@ class QMIXLearner(nn.Module):
     network_class = AgentQNetwork
     recurrent = False
 
-    def __init__(self, observation_sizes: dict[str, int], action_counts: dict[str, int], hidden_size=64, config: QMIXConfig | None = None,):
+    def __init__(
+        self, observation_sizes: dict[str, int], action_counts: dict[str, int],
+        hidden_size=64, config: QMIXConfig | None = None, *,
+        symbol_counts: dict[str, int] | None = None,
+    ):
         super().__init__()
 
         self.config = config if config is not None else QMIXConfig(hidden_size=hidden_size)
@@ -102,6 +108,7 @@ class QMIXLearner(nn.Module):
         self.agent_keys = sorted((key for key in observation_sizes if key != GLOBAL_STATE), key=int)
         self.global_state = GLOBAL_STATE in observation_sizes
         self.action_counts = action_counts
+        self.symbol_counts = dict(symbol_counts or {})
         self.agent_networks = nn.ModuleDict({
             key: self.network_class(
                 observation_sizes[key],
@@ -135,6 +142,13 @@ class QMIXLearner(nn.Module):
         )
         self.optimizer = torch.optim.Adam(self.online_parameters, lr = self.config.learning_rate)
 
+    def valid_actions(self, key: str, observations: torch.Tensor) -> torch.Tensor:
+        """Project the movement mask onto every move–symbol pair for a scout."""
+        symbols = self.symbol_counts.get(key, 1)
+        move_count = self.action_counts[key] // symbols
+        valid = observations[..., -move_count:] > 0.5
+        return valid.repeat_interleave(symbols, dim=-1) if symbols > 1 else valid
+
     @torch.no_grad()
     def select_actions(self, states: dict[str, torch.Tensor], epsilon: float):
         if not 0.0 <= epsilon <= 1.0:
@@ -144,9 +158,7 @@ class QMIXLearner(nn.Module):
 
         for key in self.agent_keys:
             observation = states[key]
-            action_count = self.action_counts[key]
-
-            valid = observation[-action_count:] > 0.5
+            valid = self.valid_actions(key, observation)
             valid_indices = torch.where(valid)[0]
 
             if valid_indices.numel() == 0:
@@ -252,8 +264,7 @@ class QMIXLearner(nn.Module):
             next_observations = batch["next_states"][key]
             next_q_values = self.target_agent_networks[key](next_observations)
 
-            action_count = self.action_counts[key]
-            valid = next_observations[:, -action_count:] > 0.5
+            valid = self.valid_actions(key, next_observations)
 
             if not valid.any(dim = 1).all():
                 raise ValueError(f"No valid next actions for agent {key}")
@@ -411,7 +422,7 @@ class RecurrentQMIXLearner(QMIXLearner):
         actions = {}
         for key in self.agent_keys:
             observation = states[key]
-            valid = observation[-self.action_counts[key]:] > 0.5
+            valid = self.valid_actions(key, observation)
             q_values, hidden[key] = self.agent_networks[key](observation.unsqueeze(0), hidden[key])
             if random.random() < epsilon:
                 actions[key] = random.choice(torch.where(valid)[0].tolist())
@@ -475,7 +486,7 @@ class RecurrentQMIXLearner(QMIXLearner):
             target = self._unroll(self.target_agent_networks, obs)
             best = []
             for key in self.agent_keys:
-                valid = obs[key][:, 1:, -self.action_counts[key]:] > 0.5
+                valid = self.valid_actions(key, obs[key][:, 1:])
                 value = target[key][:, 1:].masked_fill(~valid, float("-inf")).max(2).values
                 best.append(torch.where(valid.any(2), value, torch.zeros_like(value)))  # Padding: 0.
             next_team = self.target_mixer(torch.stack(best, dim = 2).reshape(batch * steps, -1),
@@ -513,7 +524,9 @@ class EpisodeBuffer:
         return random.sample(list(self.episodes), count)
 
 
-def make_learner(observation_sizes, action_counts, config: QMIXConfig) -> QMIXLearner:
-    """QMIX learner for a config: recurrent agent networks or feed-forward ones."""
+def make_learner(observation_sizes, action_counts, config: QMIXConfig,
+                 symbol_counts: dict[str, int] | None = None) -> QMIXLearner:
+    """QMIX learner for a config: recurrent agent networks or feed-forward ones. With learned
+    messages, ``symbol_counts`` gives each scout's symbols (its actions are move-symbol pairs)."""
     cls = RecurrentQMIXLearner if config.recurrent else QMIXLearner
-    return cls(observation_sizes, action_counts, config = config)
+    return cls(observation_sizes, action_counts, config = config, symbol_counts = symbol_counts)

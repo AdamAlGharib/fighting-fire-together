@@ -11,9 +11,10 @@ from .curriculum import Stage, parse_curriculum, parse_scenario
 from .env import FIRE_STAGES
 from .evaluation import run_episodes, summarize
 from .paths import run_directory
-from .policies import LearnedPolicy, OraclePolicy, RandomPolicy, QMIXPolicy
-from .training import ALGORITHMS, load_checkpoint, train
+from .policies import LearnedPolicy, OraclePolicy, QMIXPolicy, RandomPolicy
 from .qmix import QMIXConfig
+from .reports import MESSAGE_MODES
+from .training import ALGORITHMS, load_checkpoint, train
 
 
 def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
@@ -26,7 +27,18 @@ def add_environment_arguments(parser: argparse.ArgumentParser) -> None:
     env.add_argument("--scout-view-radius", type=int, default=4)
     env.add_argument("--extinguisher-view-radius", type=int, default=2)
     env.add_argument("--reignition-cooldown", type=int, help="Steps a suppressed tile is protected")
-    env.add_argument("--no-communication", action="store_true")
+    communication = env.add_mutually_exclusive_group()
+    communication.add_argument("--no-communication", action="store_true")
+    communication.add_argument(
+        "--message-mode", choices=MESSAGE_MODES,
+        help="Meta-map with memory reports and a global state: no messages, hand-coded fire "
+        "tiles, or learned symbols",
+    )
+    communication.add_argument(
+        "--learned-messages", dest="message_mode", action="store_const",
+        const="learned", help="Same as --message-mode learned",
+    )
+    env.add_argument("--symbol-count", type=int, default=5, help="Symbols per scout (learned)")
     env.add_argument("--random-spawn", action="store_true", help="Random start tiles per episode")
     env.add_argument(
         "--share-positions",
@@ -67,6 +79,11 @@ def environment_config(args: argparse.Namespace) -> dict:
         "agent_coverage": args.agent_coverage,
         "share_positions": args.share_positions,
     }
+    if args.message_mode is not None:
+        config.update(variant="meta_map", report_source="memory", message_mode=args.message_mode,
+                      communication_enabled=args.message_mode != "none", global_critic_state=True)
+        if args.message_mode == "learned":
+            config["symbol_count"] = args.symbol_count
     if args.alpha is not None:
         config["alpha"] = args.alpha
     return config
@@ -78,11 +95,14 @@ def run_train(args: argparse.Namespace) -> None:
         if args.curriculum
         else [Stage(args.fire_stage, None, args.steps)]
     )
+    run_name = f"{args.algorithm}_seed{args.seed}"
+    if args.message_mode is not None:
+        run_name += f"_messages_{args.message_mode}"
     train(
         args.algorithm,
         curriculum=curriculum,
         output=args.output
-        or run_directory(f"{args.algorithm}_seed{args.seed}", sum(s.steps for s in curriculum)),
+        or run_directory(run_name, sum(s.steps for s in curriculum)),
         rollout_steps=args.rollout_steps,
         seed=args.seed,
         eval_episodes=args.eval_episodes,

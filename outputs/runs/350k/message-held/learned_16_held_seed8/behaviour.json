@@ -1,0 +1,81 @@
+{
+  "episodes": 50,
+  "seed": 20000,
+  "results": {
+    "2@0.05": {
+      "idle": 0.3778530670470756,
+      "at_wall": 0.463623395149786,
+      "rescanned": 1.2136233951497861,
+      "stale_cells": 120.58309557774608,
+      "missed_fire": 0.40014473033088116,
+      "phantom_reports": null,
+      "attended": 0.2774120759414877,
+      "doubled": 0.023172905525846704,
+      "away": 0.8392935982339955,
+      "backtrack": 0.18582083557878346,
+      "lost_near": null,
+      "lost_mid": 0.18,
+      "lost_far": 0.07
+    },
+    "3@0.06": {
+      "idle": 0.41846026490066224,
+      "at_wall": 0.46336920529801323,
+      "rescanned": 0.9762003311258278,
+      "stale_cells": 125.1653559602649,
+      "missed_fire": 0.48690351833688456,
+      "phantom_reports": null,
+      "attended": 0.30373500988286484,
+      "doubled": 0.06332992849846783,
+      "away": 0.7404847479494977,
+      "backtrack": 0.22562163244688954,
+      "lost_near": null,
+      "lost_mid": 0.25,
+      "lost_far": 0.26
+    },
+    "2@0.08": {
+      "idle": 0.4174577448483445,
+      "at_wall": 0.4973373466080111,
+      "rescanned": 1.0077564250984024,
+      "stale_cells": 120.83931465617042,
+      "missed_fire": 0.5079169780060059,
+      "phantom_reports": null,
+      "attended": 0.4137576884550443,
+      "doubled": 0.07645747053201657,
+      "away": 0.6530382595648913,
+      "backtrack": 0.19486698948275036,
+      "lost_near": null,
+      "lost_mid": 0.24,
+      "lost_far": 0.3
+    },
+    "3@0.08": {
+      "idle": 0.42754230189311443,
+      "at_wall": 0.48601105712849724,
+      "rescanned": 0.9789747026302563,
+      "stale_cells": 118.75205227006198,
+      "missed_fire": 0.47306649438037274,
+      "phantom_reports": null,
+      "attended": 0.3376004914760802,
+      "doubled": 0.08065149136577708,
+      "away": 0.6563412376272876,
+      "backtrack": 0.23640871204244598,
+      "lost_near": null,
+      "lost_mid": 0.46,
+      "lost_far": 0.46
+    },
+    "random3@0.06": {
+      "idle": 0.40688344594594594,
+      "at_wall": 0.46516047297297297,
+      "rescanned": 0.8905194256756757,
+      "stale_cells": 127.26076858108108,
+      "missed_fire": 0.5094544163289887,
+      "phantom_reports": null,
+      "attended": 0.27668895144264605,
+      "doubled": 0.05665024630541872,
+      "away": 0.779960899315738,
+      "backtrack": 0.26698537495303615,
+      "lost_near": null,
+      "lost_mid": 0.44,
+      "lost_far": 0.152
+    }
+  }
+}

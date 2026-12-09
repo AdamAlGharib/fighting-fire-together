@@ -14,6 +14,7 @@ What each controlled study tested, found, and means, for the report's ablation s
 | 4. Scouts stuck at walls (4.16) | Why do scouts sit still and hug walls? | Missing incentive, not perception: an exploration reward with no STILL stops it; team gain small | The global critic largely solves it; the scout fix improves search further but not the team |
 | 5. Houses (4.17, 4.19) | Can the team protect houses? | Reports that carry a fire's threat to houses: +0.18 houses | Fair placement (no fire starting beside a house): +0.1 houses; house-aware options no gain |
 | 6. Fire revamp (4.18) | Was the fire realistic? | No: it hardly burned out and re-lit behind extinguishers | Calibrated: random movement contains 7-43%, the oracle 100% |
+| 7. Message types (4.21) | Do messages help, and can agents learn their own? | - | Hand-coded reports help IPPO, MAPPO and QMIX (+13 to +39 points); learned symbols help none (within ±9, none significant) |
 
 **Headline numbers, final environment** (4.20; 300k steps, mean of 5 seeds):
 
@@ -54,6 +55,21 @@ On the old fire, putting each fire's closeness to the nearest house into the sco
 
 Under the original rules a burning tile burned for about 100 steps (longer than an episode) and extinguished tiles could re-ignite after 3 steps, so a trained team re-lit about 100 tiles per three-fire episode and random movement saved almost no houses. A calibration grid (random, oracle, one trained model; no training) showed the burn-out rate sets the difficulty and the protection time sets re-ignition; a tile burning about 20 steps and staying protected 15 after being put out (like wetted fuel) gives a task random movement rarely solves and the oracle always does (4.18). Retrained on it, the scout fix and house-aware options that helped on the old fire did not help. **Meaning:** the old fire was harsh in an unrealistic way, and fixes tuned to it did not carry over; the conclusions that matter (stages 1-3) were re-run on the realistic fire and hold.
 
+## 7. Message types: none, hand-coded, learned
+
+The final comparison (4.21; 350k steps) trains IPPO, MAPPO with the global critic and QMIX with each message type, changing only what the agents observe: no messages (each scout keeps a private memory), hand-coded reports (the 3 remembered fire tiles nearest a scout), or learned symbols (each scout picks one of 16 meaningless symbols with every move).
+
+- **Hand-coded reports help all three algorithms.** The gain is +13 to +39 points on multi-fire scenarios, significant on 6 to 8 of 8 scenarios. MAPPO gains most: three fires 57% -> 91%, and its extinguishers attend 47% of fires at once instead of 28%.
+- **Learned symbols help none.** They stay within ±9 points of no messages for every algorithm and scenario, none significant.
+- **The ranking depends on the channel.** Without messages MAPPO and QMIX tie, and both beat IPPO by 22 to 43 points. With hand-coded reports MAPPO leads. With learned symbols QMIX leads.
+- **Why learned symbols fail.** A probe of the trained scouts finds that a symbol says mostly where its scout is (16-17% of that information) and little about where the nearest fire is (4-5%). Feeding the extinguishers another episode's symbols changes their moves but not their results, while the same swap costs hand-coded reports 24-26 points.
+- **Attempts on MAPPO.**
+  - Keeping each scout's last symbol, with its age and the scout's position when sent, raised containment by +11 to +14 points.
+  - Ablations traced the whole gain to the position. With two symbols the score was the same; without the position, the score fell back to plain learned symbols. Letting a symbol point at part of the scout's view added nothing.
+  - The position is given by the environment, not learned, and no other arm's actors see scout positions, so it was dropped. The final learned arm is plain 16 symbols.
+
+**Meaning:** the value of communication here lies in *what* is said. Remembered fire locations are worth up to 39 points to MAPPO. Agents trained only on the team reward did not invent a code for them within this budget, matching known pitfalls of emergent communication: reward can improve without grounded messages (Kottur et al., 2017), so use has to be measured directly (Lowe et al., 2019).
+
 ## What did not work
 
-Recurrent actors against jitter (4.7); a rebalanced curriculum (4.15); learned intent messages (4.14); a "stale compass" input for scouts (4.16); reward weighting toward fires near houses (4.17); a larger house-loss penalty (4.17-4.18: unstable alone, no gain with threat reports). Removed from the code; reproducible from commit 50d7ad3 where noted in the report notes. Also for QMIX (4.20), still in the code as study arms: scout search rewards in the team reward, and scouts that cannot stay still (−13 points on three fires each).
+Recurrent actors against jitter (4.7); a rebalanced curriculum (4.15); learned intent messages (4.14); a "stale compass" input for scouts (4.16); reward weighting toward fires near houses (4.17); a larger house-loss penalty (4.17-4.18: unstable alone, no gain with threat reports). Removed from the code; reproducible from commit 50d7ad3 where noted in the report notes. Also for QMIX (4.20), still in the code as study arms: scout search rewards in the team reward, and scouts that cannot stay still (−13 points on three fires each). For learned messages (4.21), still in the code as options: 5 instead of 16 symbols (no difference), held messages without the sender's position (no gain), two symbols and pointing (no gain over held messages with the position).
