@@ -53,13 +53,21 @@ The upstream environment imports PyTorch during initialization, so the `train` e
 | `__main__.py` | Command line: `train`, `evaluate`, `report` |
 | `studies/` | The experiments behind `docs/report_notes.md`, one module each (see [Studies](#studies)) |
 
-`docs/ablation_studies.md` summarizes every study's question, outcome, and meaning for the report; `docs/report_notes.md` has the full evidence, per-seed numbers, and caveats.
+Documents in `docs/`:
+
+| File | Contents |
+|---|---|
+| `report_notes.md` | Every issue, fix and experiment in project order: full evidence, per-seed numbers, caveats, and the commands to reproduce them (section 6) |
+| `ablation_studies.md` | Every study's question, outcome and meaning for the report, with one headline table |
+| `report_additions.md` | Report tables (final results, development log, ablations, settings) and figure captions, built from the saved results |
+| `report_revisions.md` | Suggested section-by-section edits to the written report |
+| `presentation_script.md` | The video defence script: three parts, slide cues, comedic beats, production notes |
 
 The upstream source revision is pinned in `pyproject.toml`; record it with experiment metadata.
 
 ## Communication comparison
 
-IPPO, global-state MAPPO, and QMIX were each trained with no messages, hand-coded messages (fire-tile reports from the meta-map), and learned messages (16 symbols) on the final environment, with the same curriculum, training budget (350k), shaping, and evaluation seeds (`--study communication`, report notes 4.21). Hand-coded reports help all three algorithms (MAPPO three fires 57% -> 91%); learned symbols help none (within ±9 points of no messages, none significant). A probe (`studies/message_probe.py`) shows why: the symbols say mostly where the scout is, not where the fire is. Figures: `python -m fighting_fire_together.studies.figures` (written to `outputs/figures/communication/`).
+IPPO, global-state MAPPO, and QMIX were each trained with no messages, hand-coded messages (fire-tile reports from the meta-map), and learned messages (16 symbols) on the final environment, with the same curriculum, training budget (350k), shaping, and evaluation seeds (`--study communication`, report notes 4.21). Hand-coded reports help all three algorithms (MAPPO three fires 57% -> 91%); learned symbols help none (within ±9 points of no messages, none significant). A probe (`studies/message_probe.py`) shows why: the symbols say mostly where the scout is, not where the fire is. Figures: `python -m fighting_fire_together.studies.figures` (written to `outputs/figures/communication/`); the report's environment and episode figures: `python -m fighting_fire_together.studies.report_figures` (`outputs/figures/report/`). Videos of the best seed per algorithm side by side on the same test episodes: `python -m fighting_fire_together.studies.side_by_side --mode hand` (or `--mode learned`; `outputs/videos/side-by-side-<mode>/`).
 
 ## Attribution
 
@@ -221,6 +229,7 @@ Every experiment in `docs/report_notes.md` is a module in `src/fighting_fire_tog
 | `figures` | 4.21 | PNG figures of the communication study from the saved results: learning curves, containment, message effect, houses, behaviour, learned-message variants, probe, training time |
 | `seed_ranking` | 4.21 | Best and worst training seed of every arm of a study (containment averaged over every re-evaluation scenario); writes `<study>/seed_ranking.md` |
 | `side_by_side` | 4.21 | GIFs with the best IPPO, MAPPO and QMIX model side by side on the same episode of every re-evaluation scenario, panels aligned step by step; `--mode none|hand|learned` |
+| `report_figures` | 4.21 | Report figures that need models to play: the final environment with its elements labelled, and one three-fire episode played by MAPPO with hand-coded reports vs learned symbols |
 
 The meta-map studies share one setup (map 21, 150-step limit, 2 scouts, 3 extinguishers, the best settings of 4.8) and run one arm and seed per job. The final environment is `FINAL_ENV` in `studies/meta_map.py`: realistic fire (`beta` 0.95, so a tile burns about 20 steps; `reignition_cooldown` 15), rectangular houses (`building_shapes` 2x2, 2x3, 1x2; a house is lost when any tile burns) kept 3 tiles from every fire start and from each other (`building_clearance` 3). `FINAL_SETUP` adds the best method (memory reports, global-state critic: algorithm `mappo_global`). The environment's own defaults stay those of the old setup, so every saved checkpoint reloads exactly as it was trained.
 
@@ -244,11 +253,15 @@ outputs/
   logs/<budget>/<run>.log       console output of the matching run (same sub-path)
   runs/<budget>/{reevaluation,behaviour}/  summaries across studies (summary.md, summary-<study>.md)
   figures/communication/        PNG figures from studies/figures.py
+  figures/report/               PNG figures from studies/report_figures.py
   videos/unseen/                GIFs from studies/videos.py
-  videos/side-by-side-<mode>/   GIFs from studies/side_by_side.py
+  videos/side-by-side-<mode>/   GIFs from studies/side_by_side.py (hand: all 8 scenarios; learned: 3@0.06)
+  videos/presentation-clips/    GIFs used in the video defence, with a README on each clip
+  downloads/                    zips of the final models, other models and videos (not in git)
   archive/                      superseded outputs, each with a README:
+    old-local-saves/            the laptop runs of report notes 4.1-4.9 (10k, 40k, 100k budgets)
     qmix-variants*/             QMIX options removed after testing (report notes 4.20): code patch, runs
     videos-200k-old-fire/       GIFs of the 200k models on the old fire (report notes 4.11)
 ```
 
-`<budget>` is the total training steps (`10k`, `40k`, `100k`, `200k`, `300k`, `350k`, `450k`). Only small results are tracked in git (summaries, `reeval.json`, `behaviour.json`, `message_probe.json`, figures, archive READMEs and patches; see `.gitignore`); checkpoints, training logs and GIFs stay out.
+`<budget>` is the total training steps (`200k`, `300k`, `350k`, `450k`; the early `10k`, `40k` and `100k` runs are in `archive/old-local-saves/` under the same sub-paths). Only small results are tracked in git (summaries, `reeval.json`, `behaviour.json`, `message_probe.json`, figures, archive READMEs and patches; see `.gitignore`); checkpoints, training logs and GIFs stay out.
