@@ -215,6 +215,8 @@ After fixing (1)-(3), MAPPO contained stage 1 fully within 40k steps, but with f
 
 All runs: 17 x 17 grid, 100-step episodes, 2 scouts + 3 extinguishers unless noted, hand-coded coordinate messages, evaluation on fixed seeds 10000-10019 (20 episodes per scenario) with the most likely action.
 
+**Where the early outputs are.** The runs of 4.1-4.9 (budgets 10k, 40k and 100k) were trained on a laptop; their outputs (checkpoints, `training.json`, GIFs, logs, summaries) are archived under `outputs/archive/old-local-saves/` with the same sub-paths, e.g. `outputs/runs/40k/mappo-run1/` here is `outputs/archive/old-local-saves/runs/40k/mappo-run1/`. Their checkpoints load only on the code of their time (see its README).
+
 ### 4.1 Timing (old setup: 1 scout, alpha 0.15)
 
 10k steps including evaluation: IPPO 249 s, MAPPO 179 s on a laptop CPU. IPPO is slower because it trains one critic per agent.
@@ -781,7 +783,14 @@ How the team behaves (`studies/behaviour.py`; three fires, 0.06; mean of 5 seeds
 7. `7_message_probe.png`: the listener (shuffle) and speaker (information) tests.
 8. `8_training_time.png`: wall-clock training time per run, per algorithm and message mode.
 
-**Best and worst seeds** (`studies/seed_ranking.py`, `outputs/runs/350k/communication/seed_ranking.md`; score = containment averaged over all eight re-evaluation scenarios). The gap between an arm's best and worst seed is 4-30 points. It is largest for IPPO with hand-coded reports (seed 8: 73%, seed 7: 43%) and QMIX without messages (76% vs 52%), and small for MAPPO (6-13 points). The best seeds of the hand-coded arms (IPPO 8, MAPPO 11, QMIX 8) are the models in the side-by-side GIFs (`studies/side_by_side.py`, `outputs/videos/side-by-side-hand/`): for every re-evaluation scenario, the three play the same episodes, grouped by which algorithms contained the fire.
+**Report figures that need a model to play** (`python -m fighting_fire_together.studies.report_figures`, written to `outputs/figures/report/`; about 3 minutes on one core):
+
+- `environment.png`: one step of the final environment (best hand-coded MAPPO seed, three fires, test episode 20013, step 12), with the scout, extinguisher, report, fire and house labelled.
+- `episode_hand_vs_learned.png`: test episode 20004 (three fires, spread 0.06) played by the best hand-coded MAPPO seed (11) and the best learned one (8), at steps 0, 36, 72 and 108. The hand-coded team has every fire out at step 108; the learned team has 26 tiles burning then and does not contain the fire within 150 steps.
+
+Report tables, captions and suggested edits built on these results: `docs/report_additions.md`, `docs/report_revisions.md`.
+
+**Best and worst seeds** (`studies/seed_ranking.py`, `outputs/runs/350k/communication/seed_ranking.md`; score = containment averaged over all eight re-evaluation scenarios). The gap between an arm's best and worst seed is 4-30 points. It is largest for IPPO with hand-coded reports (seed 8: 73%, seed 7: 43%) and QMIX without messages (76% vs 52%), and small for MAPPO (6-13 points). The best seeds of the hand-coded arms (IPPO 8, MAPPO 11, QMIX 8) are the models in the side-by-side GIFs (`studies/side_by_side.py`, `outputs/videos/side-by-side-hand/`): for every re-evaluation scenario, the three play the same episodes, grouped by which algorithms contained the fire. With learned symbols the best seeds are IPPO 7, MAPPO 8 and QMIX 11; their side-by-side GIFs exist for three fires only (`outputs/videos/side-by-side-learned/3@0.06/`). In the one episode no team contained (20004), MAPPO's scouts sent the same two symbols (2 and 14) on every step from 41 to 67 while the fire burned (`outputs/videos/presentation-clips/`, the video's gag 9).
 
 ## 5. Open work
 
@@ -834,6 +843,8 @@ python -m fighting_fire_together.studies.message_probe --summarize outputs/runs/
 python -m fighting_fire_together.studies.figures   # -> outputs/figures/communication/
 python -m fighting_fire_together.studies.seed_ranking 350k/communication
 python -m fighting_fire_together.studies.side_by_side --mode hand   # -> outputs/videos/side-by-side-hand/
+python -m fighting_fire_together.studies.side_by_side --mode learned --scenarios 3@0.06   # -> side-by-side-learned/
+python -m fighting_fire_together.studies.report_figures   # -> outputs/figures/report/
 
 # Fire-dynamics calibration (4.18): one setting per job, then the summary
 python -m fighting_fire_together.studies.fire_dynamics --beta 0.95 --cooldown 15 \

@@ -13,6 +13,7 @@
 | ``figures`` | 4.21 | PNG figures of the communication study from the saved results (no training) |
 | ``seed_ranking`` | 4.21 | best and worst training seed of every arm of a study, from the re-evaluation |
 | ``side_by_side`` | 4.21 | GIFs of the best IPPO, MAPPO and QMIX models on the same episodes, panels in step |
+| ``report_figures`` | 4.21 | report figures that need models to play: the environment, one episode hand-coded vs learned |
 
 Run from the repository root (outputs go to ``outputs/``), e.g.
 ``python -m fighting_fire_together.studies.meta_map --study cluster-study --seeds 7,8``.
